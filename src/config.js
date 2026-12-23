@@ -12,7 +12,7 @@ export const VIEWS = {
 };
 const SHOW = ['joints', 'limits', 'frames', 'names', 'collision'];
 
-const TOP = ['model', 'models', 'grid', 'axes', 'background', 'view', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
+const TOP = ['model', 'models', 'grid', 'axes', 'background', 'fadeEdges', 'view', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
 const MODEL = ['src', 'position', 'rotation', 'scale', 'up'];
 const LOOK = ['color', 'opacity', 'visible', 'label'];
 const ACTION = [...LOOK, 'highlight', 'fade', 'view', 'joints'];
@@ -63,11 +63,11 @@ function look(v, where) {
   return out;
 }
 
-function common(v, where) {
-  const out = look(v, where);
-  if (out.labelAt) numbers(out.labelAt, 3, `${where}.labelAt`);
-  out.hover = { highlight: true, ...look(keys(out.hover ?? {}, ACTION, `${where}.hover`), `${where}.hover`) };
-  out.click = out.click === undefined ? out.hover : { highlight: true, ...look(keys(out.click ?? {}, ACTION, `${where}.click`), `${where}.click`) };
+function common(v, where, { size = 3, actions = ACTION, read = look } = {}) {
+  const out = read(v, where);
+  if (out.labelAt) numbers(out.labelAt, size, `${where}.labelAt`);
+  out.hover = { highlight: true, ...read(keys(out.hover ?? {}, actions, `${where}.hover`), `${where}.hover`) };
+  out.click = out.click === undefined ? out.hover : { highlight: true, ...read(keys(out.click ?? {}, actions, `${where}.click`), `${where}.click`) };
   return out;
 }
 
@@ -127,9 +127,56 @@ export function parseConfig(text) {
     drag: c.drag ?? true,
     inspect: c.inspect ?? false,
     background: c.background,
+    fadeEdges: c.fadeEdges ?? false,
     view: view(c.view ?? 'iso', 'view'),
     joints: jointValues(c.joints ?? {}, 'joints'),
   };
+}
+
+// ---- pictures: <dot-image> -----------------------------------------------------------------------------
+
+function imageBox(v, where) {
+  if (!(numbers(v, 4, where)[2] > 0 && v[3] > 0)) throw new Error(`${where} is [x, y, width, height]: the width and height must be more than 0`);
+  return v;
+}
+
+function imageView(v, where) {
+  const out = { ...keys(v, ['fit', 'box', 'zoom'], where) };
+  if (out.box) imageBox(out.box, `${where}.box`);
+  if (out.zoom !== undefined && !(out.zoom > 0)) throw new Error(`${where}.zoom must be more than 0`);
+  return out;
+}
+
+const PICTURE = {
+  size: 2,
+  actions: ACTION.filter((k) => k !== 'joints'),
+  read({ view: to, ...rest }, where) {
+    const out = look(rest, where);
+    if (to !== undefined) out.view = imageView(to, `${where}.view`);
+    return out;
+  },
+};
+
+export const defaultImagePart = (id) => common({ match: [id] }, id, PICTURE);
+
+/** @param {string} text the YAML file for a picture. Throws an Error that says what to fix. */
+export function parseImage(text) {
+  const c = keys(load(text) ?? {}, ['image', 'background', 'view', 'parts', 'inspect'], 'the file');
+  if (typeof c.image !== 'string') throw new Error('the file needs a picture: image: board.svg');
+  const parts = mapValues(c.parts, (v, id) => {
+    const where = `parts.${id}`;
+    const p = common(keys(v ?? {}, ['match', 'box', 'circle', 'outline', ...COMMON], where), where, PICTURE);
+    if (['match', 'box', 'circle', 'outline'].filter((k) => p[k] !== undefined).length > 1) throw new Error(`${where}: use one of match, box, circle and outline`);
+    if (p.box) imageBox(p.box, `${where}.box`);
+    if (p.circle && !(numbers(p.circle, 3, `${where}.circle`)[2] > 0)) throw new Error(`${where}.circle is [x, y, radius]: the radius must be more than 0`);
+    if (p.outline) {
+      if (!Array.isArray(p.outline) || p.outline.length < 3) throw new Error(`${where}.outline needs three or more points, like [[0, 0], [10, 0], [10, 10]]`);
+      p.outline.forEach((point, i) => numbers(point, 2, `${where}.outline point ${i + 1}`));
+    }
+    p.match = [p.match ?? id].flat().map(String);
+    return p;
+  });
+  return { image: c.image, background: c.background, view: imageView(c.view ?? {}, 'view'), inspect: c.inspect ?? false, parts };
 }
 
 // glTF names lose spaces and punctuation when loaded, so compare without them.

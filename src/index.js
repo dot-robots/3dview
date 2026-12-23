@@ -2,19 +2,14 @@
 import { Viewer } from './viewer/viewer.js';
 import { Scene } from './scene.js';
 import { parseConfig } from './config.js';
-import css from './style.css?inline';
+import { LinkedView } from './linked.js';
 
-const LINK = 'a[href^="3d:"]';
-const partId = (link) => {
-  const id = link.getAttribute('href').slice(3);
-  try { return decodeURIComponent(id); } catch { return id; }
-};
-/** Words and views work together when they're on the same slide (or page, outside slides). */
-const scopeOf = (el) => el.closest('section:not(:has(> section))') || document;
 const round = (v) => `[${v.toArray().map((n) => Number(n.toPrecision(4))).join(', ')}]`;
 const printing = () => document.documentElement.matches('.reveal-print, .print-pdf');
 
-class Dot3DView extends HTMLElement {
+class Dot3DView extends LinkedView {
+  static prefix = '3d:';
+
   connectedCallback() {
     this.setAttribute('data-prevent-swipe', ''); // turning the model mustn't turn the slide
     elements.add(this);
@@ -23,10 +18,6 @@ class Dot3DView extends HTMLElement {
   disconnectedCallback() {
     elements.delete(this);
     this.unmount();
-  }
-
-  get links() {
-    return [...scopeOf(this).querySelectorAll(LINK)];
   }
 
   isShown() {
@@ -59,10 +50,7 @@ class Dot3DView extends HTMLElement {
   }
 
   mount() {
-    this.hovered = this.pinned = this.back = null;
-    this.note = this.appendChild(Object.assign(document.createElement('div'), { className: 'dot3d-note' }));
-    this.problems = this.appendChild(Object.assign(document.createElement('div'), { className: 'dot3d-note dot3d-note--error' }));
-    this.problems.setAttribute('role', 'alert');
+    this.addNotes();
     try {
       this.viewer = new Viewer(this, {
         onHover: (pick) => this.hoverModel(pick),
@@ -95,13 +83,12 @@ class Dot3DView extends HTMLElement {
       }
       const scene = new Scene(viewer, parseConfig(text), url);
       if (viewer.disposed) return;
-      if (scene.config.background) this.style.background = scene.config.background;
+      if (scene.config.background) this.style.setProperty('--dot-scene', scene.config.background);
+      this.toggleAttribute('data-fade-edges', !!scene.config.fadeEdges);
       await scene.load();
       if (viewer.disposed) return;
       this.scene = scene;
-      this.linkWords();
-      this.apply();
-      if (scene.errors.length) this.fail(scene.errors.map((e) => `${src}: ${e}`));
+      this.relink();
     } catch (err) {
       if (!viewer.disposed) this.fail([`${src || 'dot-3dview needs a src'}: ${err.message}`]);
     }
@@ -116,69 +103,14 @@ class Dot3DView extends HTMLElement {
     for (const a of this.links) a.classList.remove('is-active');
   }
 
-  fail(messages) {
-    this.problems.textContent = messages.join('\n');
-    for (const m of messages) console.error(m);
-  }
-
-  /** Words take their part's colour; a word with a colour of its own gives it to the part. */
-  linkWords() {
-    const alone = scopeOf(this).querySelectorAll('dot-3dview').length === 1;
-    for (const a of this.links) {
-      const id = partId(a);
-      const errors = this.scene.errors.length;
-      if (!this.scene.parts.has(id) && !this.scene.addPart(id)) {
-        if (!alone) this.scene.errors.length = errors; // it may be in the other view
-        continue;
-      }
-      a.setAttribute('role', 'button');
-      if (a.style.color) this.scene.setColor(id, getComputedStyle(a).color);
-      const { color } = this.scene.parts.get(id).def;
-      if (color) a.style.setProperty('--part-color', color);
-    }
-  }
-
   // ---- hover and click, from the words or the model ------------------------------------------------
 
-  /** Show a part's hover action, from deck.js for example; null ends it. */
-  hover(id, fromModel = false) {
-    if (id === (this.hovered?.id ?? null)) return;
-    this.hovered = id === null ? null : { id, fromModel };
-    this.apply();
-  }
-
-  /** Keep a part's click action on until the next click; null ends it. */
-  pin(id) {
-    this.pinned = id === null || this.pinned === id ? null : id;
-    this.apply();
-  }
+  saveView() { return this.viewer.cameraView; }
+  restoreView({ position, target }) { this.viewer.flyTo(position, target, true); }
 
   apply() {
-    if (!this.scene) return;
-    const { parts, config } = this.scene;
-    const active = [];
-    if (parts.has(this.pinned)) active.push({ id: this.pinned, action: parts.get(this.pinned).def.click });
-    if (this.hovered && this.hovered.id !== this.pinned && parts.has(this.hovered.id)) {
-      const { view, joints, ...rest } = parts.get(this.hovered.id).def.hover;
-      // Moving things under the pointer would end the hover that moved them.
-      active.push({ id: this.hovered.id, action: this.hovered.fromModel ? rest : { view, joints, ...rest } });
-    }
-    this.scene.setActive(active);
-
-    const view = active.findLast((a) => a.action.view)?.action.view ?? null;
-    if (view !== (this.view ?? null)) {
-      if (view && !this.view) this.back = this.viewer.cameraView;
-      if (view) this.scene.show(view);
-      else if (this.back) this.viewer.flyTo(this.back.position, this.back.target, true);
-      this.view = view;
-    }
-    for (const a of this.links) {
-      const id = partId(a);
-      if (!parts.has(id)) continue;
-      a.classList.toggle('is-active', active.some((x) => x.id === id));
-      a.setAttribute('aria-pressed', String(this.pinned === id));
-    }
-    if (config.inspect && !this.note.textContent) this.note.textContent = 'inspect: point at the model, click to keep the values';
+    super.apply();
+    if (this.scene?.config.inspect && !this.note.textContent) this.note.textContent = 'inspect: point at the model, click to keep the values';
   }
 
   hoverModel(pick) {
@@ -247,26 +179,6 @@ async function tick() {
   busy = false;
 }
 
-const viewsFor = (link) => scopeOf(link).querySelectorAll('dot-3dview');
-const linkAt = (e) => (e.target instanceof Element ? e.target.closest(LINK) : null);
-for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
-  document.addEventListener(on, (e) => {
-    const link = linkAt(e);
-    if (link) for (const v of viewsFor(link)) v.hover(partId(link));
-  });
-  document.addEventListener(off, (e) => {
-    const link = linkAt(e);
-    if (link && !link.contains(e.relatedTarget)) for (const v of viewsFor(link)) v.hover(null);
-  });
-}
-document.addEventListener('click', (e) => {
-  const link = linkAt(e);
-  if (!link) return;
-  e.preventDefault();
-  for (const v of viewsFor(link)) v.pin(partId(link));
-});
-
-document.head.appendChild(Object.assign(document.createElement('style'), { textContent: css }));
 customElements.define('dot-3dview', Dot3DView);
 // shortcut: checks 4 times a second what is on screen, as no event covers every way reveal.js hides a slide.
 setInterval(tick, 250);

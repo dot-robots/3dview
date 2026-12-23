@@ -25,7 +25,7 @@ npm run build
 npm test
 ```
 
-`dist/` then has `3dview.js` and `occt/` (the STEP reader, only fetched when needed). Keep them together, and
+`dist/` then has `3dview.js`, `image.js`, the `linked-*.js` they share and `occt/` (the STEP reader, only fetched when needed). Keep them together, and
 serve them over http.
 
 ## Files it opens
@@ -44,6 +44,7 @@ model: arm.urdf
 grid: true
 axes: false              # axes at the origin
 background: none         # any CSS background
+fadeEdges: true          # the edges fade into the page
 view: iso                # front, back, left, right, top, bottom
                          # {from: [x, y, z], to: [x, y, z]}: camera position, and what it looks at
                          # {from: top, fit: gripper, zoom: 1.5}: a side, a part to fill the view with
@@ -94,12 +95,50 @@ models:
 
 **From JavaScript** (a deck's `deck.js`): `document.querySelector('dot-3dview').hover('gripper')`, and `hover(null)` to end it.
 
+## Pictures
+
+`<dot-image>`, in `image.js`, does the same for a picture (SVG, WebP, PNG, JPEG...). Its words are `[the camera](image:camera)`.
+
+```html
+<script type="module" src="image.js"></script>
+
+The <a href="image:camera">camera</a> is on top.
+<dot-image src="board.yaml" alt="The board"></dot-image>
+```
+
+Scroll to zoom in, drag to move around when zoomed in, and double-click to go back. A `src` can also be the picture itself.
+
+```yaml
+image: board.svg
+background: white                     # any CSS background
+view: {fit: camera}                   # a part to fill the view with, or {box: [x, y, width, height]}; zoom: 1.5 goes closer
+inspect: true                         # shows names and coordinates; click to mark points to copy into this file
+
+parts:
+  camera:
+    match: [camera_module, lens_*]    # SVG only: ids, or names from Inkscape. Default: the name above
+    color: blue                       # of the highlight, the label and the word
+    label: Camera
+    labelAt: [120, 40]
+    opacity: 1                        # opacity and visible are for parts of an SVG
+    visible: true
+    hover: {fade: true, view: {fit: camera}}   # as in 3D, without joints
+    click: {}
+  port: {box: [120, 40, 60, 30]}      # a place on any picture: x, y, width, height
+  led: {circle: [300, 80, 12]}        # x, y, radius
+  cable: {outline: [[0, 0], [90, 10], [60, 80]]}
+```
+
+Coordinates are pixels, or an SVG's viewBox units, from the top left.
+
 ## How it is built
 
 - `src/viewer/`, `src/urdf/`: the 3D engine, from the live viewer and urdf-editor
 - `src/config.js`: reads and checks the YAML
 - `src/scene.js`: models, parts, shapes, labels
-- `src/index.js`: the element, and the linked words
+- `src/index.js`: the `<dot-3dview>` element
+- `src/image.js`, `src/picture.js`: `<dot-image>`
+- `src/linked.js`: the linked words, for both
 
 Only views on screen are running. STEP, IGES and BREP are read by [occt-import-js](https://github.com/kovacsv/occt-import-js)
 (LGPL-2.1, unmodified, licences in `dist/occt/`).

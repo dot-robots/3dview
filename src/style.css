@@ -1,32 +1,38 @@
-/* Dot Robots theme, for the 3D view and the words linked to it. */
-dot-3dview {
+/* Dot Robots theme, for the 3D view, pictures and the words linked to them. */
+:is(dot-3dview, dot-image) {
   --dot-red: #c73737; --dot-ink: #000; --dot-surface: #fff; --dot-line: #e6e6e6; --dot-scene: #f4f4f4;
   display: block; position: relative; overflow: hidden;
   width: 100%; aspect-ratio: 4 / 3;
-  border-radius: 14px;
-  background: var(--dot-scene);
   font-family: Manjari, system-ui, sans-serif;
 }
+dot-3dview { border-radius: 14px; background: var(--dot-scene); }
 dot-3dview[data-dark] { --dot-red: #d94848; --dot-ink: #f1f1f1; --dot-surface: #1b1b1b; --dot-line: #303030; --dot-scene: #191919; }
 dot-3dview > canvas, dot-3dview > img { position: absolute; inset: 0; margin: 0 !important; max-width: none !important; max-height: none !important; touch-action: none; }
+/* fadeEdges: the background goes on the picture itself, so both fade but labels and messages stay readable. */
+dot-3dview[data-fade-edges] { background: none; }
+dot-3dview[data-fade-edges] > :is(canvas, img) {
+  background: var(--dot-scene);
+  mask: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent), linear-gradient(transparent, #000 15%, #000 85%, transparent);
+  mask-composite: intersect;
+}
 dot-3dview > .label-layer { position: absolute; inset: 0; pointer-events: none; }
 
-dot-3dview .label3d { pointer-events: none; font-size: 16px; line-height: 1.2; }
-dot-3dview .label3d span {
+:is(dot-3dview, dot-image) .label3d { pointer-events: none; font-size: 16px; line-height: 1.2; }
+:is(dot-3dview, dot-image) .label3d span {
   display: inline-block; padding: 5px 11px 2px;
   border: 2px solid var(--part-color, var(--dot-ink)); border-radius: 999px;
   background: var(--dot-surface); color: var(--dot-ink);
   font-weight: 700; white-space: nowrap;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
-dot-3dview .label3d--part { display: flex; flex-direction: column; align-items: center; }
-dot-3dview .label3d--part::after { content: ''; width: 2px; height: 22px; background: var(--part-color, var(--dot-ink)); }
-dot-3dview .label3d--part.is-active { z-index: 1000 !important; }
-dot-3dview .label3d--part.is-active span { background: var(--part-color, var(--dot-red)); border-color: var(--part-color, var(--dot-red)); color: #fff; }
+:is(dot-3dview, dot-image) .label3d--part { display: flex; flex-direction: column; align-items: center; }
+:is(dot-3dview, dot-image) .label3d--part::after { content: ''; width: 2px; height: 22px; background: var(--part-color, var(--dot-ink)); }
+:is(dot-3dview, dot-image) .label3d--part.is-active { z-index: 1000 !important; }
+:is(dot-3dview, dot-image) .label3d--part.is-active span { background: var(--part-color, var(--dot-red)); border-color: var(--part-color, var(--dot-red)); color: #fff; }
 dot-3dview .label3d--link span, dot-3dview .label3d--joint span { font-size: 12px; border-width: 1px; transform: translateY(-16px); }
 dot-3dview .label3d--joint span { color: var(--dot-red); transform: translateY(16px); }
 
-dot-3dview .dot3d-note {
+:is(dot-3dview, dot-image) .dot3d-note {
   position: absolute; z-index: 3; left: 10px; right: 10px; bottom: 10px;
   max-height: 60%; overflow: auto; box-sizing: border-box; padding: 8px 12px;
   border: 1px solid var(--dot-line); border-radius: 10px;
@@ -34,13 +40,21 @@ dot-3dview .dot3d-note {
   font: 13px/1.45 ui-monospace, 'DejaVu Sans Mono', monospace; text-align: left;
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }
-dot-3dview .dot3d-note:empty { display: none; }
-dot-3dview .dot3d-note--error { bottom: auto; top: 10px; border-color: var(--dot-red); color: var(--dot-red); }
+:is(dot-3dview, dot-image) .dot3d-note:empty { display: none; }
+:is(dot-3dview, dot-image) .dot3d-note--error { bottom: auto; top: 10px; border-color: var(--dot-red); color: var(--dot-red); }
 
-/* Words that name a part: [the gripper](3d:gripper). An inline colour on the word wins over all of this. */
-a[href^='3d:'][href] {
+/* A picture is as tall as it needs to be, up to what fits under a slide's heading. */
+dot-image { aspect-ratio: var(--ratio, 4 / 3); max-height: calc(var(--slide-height, 100vh) * 0.7); user-select: none; }
+dot-image > .dot-image-surface { position: absolute; inset: 0; }
+dot-image[data-prevent-swipe] > .dot-image-surface { touch-action: none; cursor: grab; }
+dot-image > .dot-image-labels { position: absolute; inset: 0; pointer-events: none; }
+dot-image .label3d { position: absolute; transform: translate(-50%, -100%); }
+dot-image .label3d[hidden] { display: none; }
+
+/* Words that name a part: [the gripper](3d:gripper), [the camera](image:camera). An inline colour on the word wins over all of this. */
+:is(a[href^='3d:'], a[href^='image:'])[href] {
   color: var(--part-color, #c73737); font-weight: 700; cursor: pointer;
   text-decoration: underline dotted 0.08em; text-underline-offset: 0.18em; border-radius: 0.2em;
 }
-a[href^='3d:'].is-active { background: color-mix(in srgb, currentColor 16%, transparent); text-decoration-style: solid; }
-a[href^='3d:']:focus-visible { outline: 0.1em solid currentColor; outline-offset: 0.1em; }
+:is(a[href^='3d:'], a[href^='image:']).is-active { background: color-mix(in srgb, currentColor 16%, transparent); text-decoration-style: solid; }
+:is(a[href^='3d:'], a[href^='image:']):focus-visible { outline: 0.1em solid currentColor; outline-offset: 0.1em; }

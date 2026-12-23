@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { matches, parseConfig } from '../src/config.js';
+import { matches, parseConfig, parseImage } from '../src/config.js';
 
 test('short form and defaults', () => {
   const c = parseConfig('model: arm.urdf\nparts:\n  hand:\n  arm: {match: upper*, color: blue, hover: {label: Hi}}\n');
   assert.deepEqual(c.models.get('model'), { src: 'arm.urdf', position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 });
   assert.equal(c.grid, true);
+  assert.equal(c.fadeEdges, false);
+  assert.equal(parseConfig('fadeEdges: true').fadeEdges, true);
   assert.deepEqual(c.parts.get('hand').match, ['hand']);
   assert.equal(c.parts.get('arm').color, '#2f6fd0');
   assert.deepEqual(c.parts.get('arm').hover, { highlight: true, label: 'Hi' });
@@ -39,4 +41,19 @@ test('matching names', () => {
   assert.ok(matches('Front Wheel', 'front_wheel'));
   assert.ok(!matches('wheel', 'wheel_left'));
   assert.ok(matches('M3 (steel)*', 'M3 (steel) x8'));
+});
+
+test('pictures', () => {
+  const c = parseImage('image: a.webp\nparts:\n  led: {circle: [5, 6, 2], color: red, hover: {view: {fit: led}}}\n  hat:\n');
+  assert.deepEqual(c.parts.get('led').circle, [5, 6, 2]);
+  assert.equal(c.parts.get('led').color, '#c73737');
+  assert.deepEqual(c.parts.get('led').click, { highlight: true, view: { fit: 'led' } });
+  assert.deepEqual(c.parts.get('hat').match, ['hat']);
+  const bad = (yaml, message) => assert.throws(() => parseImage(yaml), message);
+  bad('parts: {a: }', /image: board\.svg/);
+  bad('image: a.svg\nparts: {a: {box: [0, 0, 0, 5]}}', /parts\.a\.box.*more than 0/);
+  bad('image: a.svg\nparts: {a: {box: [0, 0, 5, 5], circle: [1, 1, 1]}}', /use one of/);
+  bad('image: a.svg\nparts: {a: {outline: [[0, 0], [1, 1]]}}', /three or more/);
+  bad('image: a.svg\nparts: {a: {hover: {joints: {}}}}', /unknown setting "joints"/);
+  bad('image: a.svg\nview: front', /view must be a set/);
 });

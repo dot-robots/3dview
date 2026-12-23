@@ -1,0 +1,753 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { createFrameTriad } from './markers.js';
+
+const _v = new THREE.Vector3();
+
+const GRID_COLORS = {
+  light: { major: 0xb4b4b4, minor: 0xdedede, shadow: 0.14 },
+  dark: { major: 0x4a4a4a, minor: 0x303030, shadow: 0.35 },
+};
+
+/**
+ * Owns the renderer, camera, lights, grid and pointer interaction for every robot in the scene.
+ * Picks carry the RobotView they belong to as `pick.robot`.
+ * Callbacks: hover(pick|null, x, y), click(pick), dragJoint(robot, master, value),
+ *            dragStart(robot, joint), dragEnd(robot, joint), canDrag(robot), frame(now)
+ */
+export class Viewer {
+  constructor(container, { onHover, onClick, onDragJoint, onDragStart, onDragEnd, canDrag, onFrame } = {}) {
+    this.container = container;
+    this.robots = []; // visible RobotViews
+    this.manualMode = true;
+    this.dark = false;
+    this.onHover = onHover || (() => {});
+    this.onClick = onClick || (() => {});
+    this.onDragJoint = onDragJoint || (() => {});
+    this.onDragStart = onDragStart || (() => {});
+    this.onDragEnd = onDragEnd || (() => {});
+    this.canDrag = canDrag || (() => true);
+    this.onFrame = onFrame || (() => {});
+
+    // Renderer -----------------------------------------------------------------------
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    container.appendChild(this.renderer.domElement);
+    // Shrunk to a small picture (setInset): a double-click on it gives the 3D view the room back,
+    // before anything else hears of the double-click (editing the robot under it, in Live).
+    this.renderer.domElement.addEventListener('dblclick', (e) => {
+      if (!this.inset) return;
+      e.stopImmediatePropagation();
+      this.insetBack?.();
+    });
+
+    this.labels = new CSS2DRenderer();
+    this.labels.domElement.className = 'label-layer';
+    container.appendChild(this.labels.domElement);
+
+    // Scene (ROS convention: Z up) ---------------------------------------------------------
+    this.scene = new THREE.Scene();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.55;
+
+    this.camera = new THREE.PerspectiveCamera(45, 1, 0.001, 1000);
+    this.camera.up.set(0, 0, 1);
+    this.camera.position.set(1.2, 1.0, 0.8);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.12;
+    this.controls.screenSpacePanning = true;
+
+    // Everything placed in the world (robots, sensor displays) lives under this group.
+    this.world = new THREE.Group();
+    this.world.name = 'world';
+    this.scene.add(this.world);
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xd8d8d8, 1.1);
+    hemi.position.set(0, 0, 1);
+    this.hemi = hemi;
+    this.scene.add(hemi);
+    this.key = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.key.castShadow = true;
+    this.key.shadow.mapSize.set(2048, 2048);
+    this.key.shadow.bias = -0.0004;
+    this.key.shadow.normalBias = 0.02;
+    this.scene.add(this.key, this.key.target);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.45);
+    fill.position.set(-2, -1.5, 1);
+    this.scene.add(fill);
+
+    this.shadowCatcher = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.ShadowMaterial({ opacity: 0.14 }),
+    );
+    this.shadowCatcher.receiveShadow = true;
+    // See-through except for shadows, so it mustn't hide what's just under it (a floor tag measured
+    // a few millimetres low, say).
+    this.shadowCatcher.material.depthWrite = false;
+    this.scene.add(this.shadowCatcher);
+
+    // The world origin, where every fixed frame (world, map, odom…) is. Not pickable.
+    this.worldFrame = createFrameTriad();
+    this.worldFrame.name = 'world-frame';
+    this.worldFrame.visible = false;
+    const tag = document.createElement('div');
+    tag.className = 'label3d label3d--world';
+    tag.appendChild(document.createElement('span'));
+    this.worldLabel = new CSS2DObject(tag);
+    this.worldLabel.visible = false;
+    this.worldFrame.add(this.worldLabel);
+    this.scene.add(this.worldFrame);
+    this.worldFrameScale = 1;
+
+    this.grid = null;
+    this.gridVisible = true;
+    this.groundKey = '';
+    this.updateGround();
+
+    // Editor focus: outline + tag around whatever the editor cursor is on.
+    this.focus = { objects: [], helpers: [], label: null };
+    this.focusGroup = new THREE.Group();
+    this.focusGroup.name = 'editor-focus';
+    this.scene.add(this.focusGroup);
+    this.outlineMaterial = new LineMaterial({ color: 0xc73737, linewidth: 2, worldUnits: false, depthTest: false, transparent: true, opacity: 0.95, dashed: false });
+
+    // Interaction -------------------------------------------------------------------------
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = null; // last pointer {x, y} in client px
+    this.hovered = null;
+    this.drag = null;
+    this.down = null;
+    this.hoverDirty = false;
+
+    const el = this.renderer.domElement;
+    // Capture phase on the container runs before OrbitControls' own listener on the canvas,
+    // so starting a joint drag can switch orbiting off for this gesture.
+    container.addEventListener('pointerdown', (e) => this.handleDown(e), true);
+    // Same trick for the wheel: over a joint it turns the joint instead of zooming.
+    container.addEventListener('wheel', (e) => this.handleWheel(e), { capture: true, passive: false });
+    this.wheel = null; // { robot, joint, timer } while scrolling a joint
+    el.addEventListener('pointermove', (e) => this.handleMove(e));
+    el.addEventListener('pointerup', (e) => this.handleUp(e));
+    el.addEventListener('pointercancel', (e) => this.handleUp(e));
+    el.addEventListener('pointerleave', () => {
+      if (this.drag) return;
+      this.pointer = null;
+      this.setHovered(null);
+    });
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+    this.resize();
+    this.renderer.setAnimationLoop(() => this.render());
+  }
+
+  /** The robots that are shown (and can be hovered/dragged). */
+  setRobots(views) {
+    this.robots = views;
+    if (this.hovered && !views.includes(this.hovered.robot)) {
+      this.hovered.robot?.highlight(null);
+      this.hovered.robot?.setActiveJoint(null);
+      this.hovered = null;
+    }
+    this.updateGround();
+    this.hoverDirty = true;
+  }
+
+  get robot() {
+    return this.robots[0] || null;
+  }
+
+  /** Axes at the world origin, labelled with the fixed frame names (they're all the same place). */
+  setWorldFrame({ visible, names = [], markerScale = 1 }) {
+    this.worldFrame.visible = this.worldLabel.visible = !!visible;
+    this.worldLabel.element.firstChild.textContent = names.length ? names.join(' · ') : 'world';
+    this.worldLabel.element.title = names.length > 1 ? `${names.join(', ')}: fixed frames, all at the world origin` : '';
+    this.worldFrameScale = markerScale;
+    this.sizeWorldFrame();
+  }
+
+  sizeWorldFrame() {
+    // A bit bigger than the robots' link axes, so it stands out.
+    this.worldFrame.scale.setScalar((this.gridCell || 0.1) * 2.5 * this.worldFrameScale);
+  }
+
+  setGrid(visible) {
+    this.gridVisible = !!visible;
+    if (this.grid) this.grid.visible = this.gridVisible;
+  }
+
+  setTheme(dark) {
+    this.dark = dark;
+    this.hemi.groundColor.set(dark ? 0x3a3a3a : 0xd8d8d8);
+    this.scene.environmentIntensity = dark ? 0.45 : 0.55;
+    this.shadowCatcher.material.opacity = GRID_COLORS[dark ? 'dark' : 'light'].shadow;
+    this.outlineMaterial.color.set(dark ? 0xff6b6b : 0xc73737);
+    this.groundKey = '';
+    this.updateGround();
+  }
+
+  /** Bounds of every shown robot. */
+  sceneBounds(views = this.robots) {
+    const box = new THREE.Box3();
+    for (const r of views) box.union(r.visualBounds());
+    return box;
+  }
+
+  /**
+   * Size the grid and shadow camera to the robots. The cell size comes from the biggest
+   * robot (1, 2 or 5 x 10^n so ~10-20 cells span it); the grid covers every robot.
+   */
+  updateGround() {
+    let size = 0;
+    const all = new THREE.Box3();
+    for (const r of this.robots) {
+      const b = r.visualBounds();
+      if (b.isEmpty()) continue;
+      size = Math.max(size, b.getSize(_v).length());
+      all.union(b);
+    }
+    if (!size) size = 1;
+    size = Math.max(size, 0.05);
+    const raw = size / 8;
+    const pow = 10 ** Math.floor(Math.log10(raw));
+    const cell = [1, 2, 5, 10].map((m) => m * pow).find((c) => c >= raw);
+    let reach = cell * 20;
+    if (!all.isEmpty()) {
+      for (const x of [all.min.x, all.max.x, all.min.y, all.max.y]) reach = Math.max(reach, Math.abs(x) + cell * 6);
+    }
+    const divisions = Math.min(400, Math.ceil(reach / cell) * 2);
+    const key = `${cell}:${divisions}:${this.dark}`;
+    if (key !== this.groundKey) {
+      this.groundKey = key;
+      if (this.grid) {
+        this.scene.remove(this.grid);
+        this.grid.geometry.dispose();
+        this.grid.material.dispose();
+      }
+      const c = GRID_COLORS[this.dark ? 'dark' : 'light'];
+      this.grid = new THREE.GridHelper(cell * divisions, divisions, c.major, c.minor);
+      this.grid.rotation.x = Math.PI / 2;
+      this.grid.material.transparent = true;
+      this.grid.material.opacity = 0.9;
+      this.grid.material.depthWrite = false;
+      this.grid.visible = this.gridVisible;
+      this.grid.renderOrder = -1;
+      this.scene.add(this.grid);
+      this.gridCell = cell;
+      this.shadowCatcher.scale.setScalar(cell * divisions);
+    }
+    this.sceneSize = all.isEmpty() ? size : Math.max(size, all.getSize(_v).length());
+    this.sizeWorldFrame();
+    this.fitShadows(all.isEmpty() ? new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(1, 1, 1)) : all);
+    this.lastGroundCheck = performance.now();
+  }
+
+  fitShadows(box) {
+    const size = Math.max(box.getSize(_v).length(), 0.05);
+    const center = box.getCenter(new THREE.Vector3());
+    const d = size * 1.2;
+    this.key.position.set(center.x + d * 0.6, center.y + d * 0.35, center.z + d * 1.4);
+    this.key.target.position.copy(center);
+    const cam = this.key.shadow.camera;
+    cam.left = cam.bottom = -size * 0.75;
+    cam.right = cam.top = size * 0.75;
+    cam.near = 0.01;
+    cam.far = d * 4;
+    cam.updateProjectionMatrix();
+    this.shadowBox = box.clone();
+  }
+
+  /** Robots driven over MQTT move around: keep the shadows (and grid) following them. */
+  maybeRefitGround(now) {
+    if (now - (this.lastGroundCheck || 0) < 700 || !this.robots.length) return;
+    this.lastGroundCheck = now;
+    const box = new THREE.Box3();
+    for (const r of this.robots) box.union(r.roughBounds());
+    if (box.isEmpty() || !this.shadowBox) return;
+    const tol = Math.max(this.shadowBox.getSize(_v).length() * 0.08, 1e-3);
+    if (box.min.distanceTo(this.shadowBox.min) > tol || box.max.distanceTo(this.shadowBox.max) > tol) this.updateGround();
+  }
+
+  // ---- editor focus ----------------------------------------------------------------------------
+
+  /**
+   * Outline objects (in their own frame, so the box turns with the part) and tag the first one.
+   * Pass [] to clear.
+   */
+  setFocus(objects, label = '') {
+    for (const h of this.focus.helpers) h.geometry.dispose();
+    this.focusGroup.clear();
+    this.focus = { objects: [], helpers: [], label: null };
+    for (const obj of objects) {
+      const box = localBounds(obj);
+      if (box.isEmpty()) continue;
+      box.expandByScalar(Math.max(box.getSize(_v).length() * 0.04, 1e-4));
+      const helper = new LineSegments2(boxEdges(box), this.outlineMaterial);
+      helper.raycast = () => {};
+      helper.renderOrder = 20;
+      helper.matrixAutoUpdate = false;
+      helper.frustumCulled = false;
+      this.focusGroup.add(helper);
+      this.focus.objects.push(obj);
+      this.focus.helpers.push(helper);
+      if (!this.focus.label && label) {
+        const el = document.createElement('div');
+        el.className = 'label3d label3d--focus';
+        el.innerHTML = '<span></span>';
+        el.firstChild.textContent = label;
+        const tag = new CSS2DObject(el);
+        tag.center.set(0, 1);
+        tag.userData.local = box.max.clone();
+        tag.userData.target = obj;
+        this.focusGroup.add(tag);
+        this.focus.label = tag;
+      }
+    }
+    this.updateFocus();
+  }
+
+  /** Outlines follow their parts as joints move. */
+  updateFocus() {
+    const { objects, helpers, label } = this.focus;
+    objects.forEach((obj, i) => {
+      obj.updateWorldMatrix(true, false);
+      helpers[i].matrix.copy(obj.matrixWorld);
+      helpers[i].matrixWorld.copy(obj.matrixWorld);
+      helpers[i].visible = isShown(obj);
+    });
+    if (label) {
+      const t = label.userData.target;
+      label.position.copy(label.userData.local).applyMatrix4(t.matrixWorld);
+      label.visible = isShown(t);
+    }
+  }
+
+  /** Point the camera at the robots (or the given ones) from a 3/4 view. */
+  frame(animate = false, views = this.robots) {
+    const box = this.sceneBounds(views);
+    if (box.isEmpty()) return;
+    const { position, target } = this.fitView(box);
+    this.flyTo(position, target, animate);
+  }
+
+  /** Where to put the camera to see all of `box` from direction `dir`. */
+  fitView(box, dir = [1.15, 0.85, 0.75], zoom = 1) {
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(box.getSize(_v).length() / 2, 0.02);
+    const fov = THREE.MathUtils.degToRad(this.camera.fov);
+    const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * this.camera.aspect));
+    const dist = (radius / Math.sin(fit / 2)) * 1.3 / zoom;
+    return { position: center.clone().addScaledVector(new THREE.Vector3(...dir).normalize(), dist), target: center };
+  }
+
+  /** Where the camera is, to come back to it later with flyTo(). */
+  get cameraView() {
+    return { position: this.camera.position.clone(), target: this.controls.target.clone() };
+  }
+
+  /** Move the camera to `position`, looking at `target`. */
+  flyTo(position, target, animate = false) {
+    this.cameraTween = null;
+    if (!animate) {
+      this.controls.target.copy(target);
+      this.camera.position.copy(position);
+      this.controls.update();
+      return;
+    }
+    const t0 = performance.now();
+    const fromT = this.controls.target.clone();
+    const fromP = this.camera.position.clone();
+    this.cameraTween = (now) => {
+      const t = Math.min(1, (now - t0) / 450);
+      const k = 1 - (1 - t) ** 3;
+      this.controls.target.lerpVectors(fromT, target, k);
+      this.camera.position.lerpVectors(fromP, position, k);
+      if (t >= 1) this.cameraTween = null;
+    };
+  }
+
+  /**
+   * The 3D view as a small picture at rect ({left, top, width, height}: px in the view), something
+   * else (a camera's picture) filling the view; null: the whole view again. onBack: a double-click
+   * on the small 3D view.
+   */
+  setInset(rect, onBack = null) {
+    this.inset = rect ? { ...rect } : null;
+    this.insetBack = onBack;
+    this.container.classList.toggle('has-inset', !!rect);
+    for (const el of [this.renderer.domElement, this.labels.domElement]) {
+      el.style.left = rect ? `${rect.left}px` : '';
+      el.style.top = rect ? `${rect.top}px` : '';
+    }
+    this.resize();
+  }
+
+  resize() {
+    const { width: w, height: h } = this.inset || { width: this.container.clientWidth, height: this.container.clientHeight };
+    if (!w || !h) return;
+    this.renderer.setSize(w, h);
+    this.labels.setSize(w, h);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  render() {
+    const now = performance.now();
+    if (this.cameraTween) this.cameraTween(now);
+    this.controls.update();
+    this.updateClipping();
+    this.onFrame(now);
+    this.updateFocus();
+    this.maybeRefitGround(now);
+    if (this.hoverDirty && this.pointer && !this.drag) {
+      this.hoverDirty = false;
+      this.setHovered(this.pick(this.pointer.x, this.pointer.y));
+    }
+    this.renderer.render(this.scene, this.camera);
+    this.labels.render(this.scene, this.camera);
+  }
+
+  /** Keep near/far proportional to the viewing distance (small robots and big maps). */
+  updateClipping() {
+    const dist = Math.max(this.camera.position.distanceTo(this.controls.target), 1e-4);
+    const near = Math.max(dist / 2000, 1e-5);
+    const far = Math.max(dist * 400, (this.sceneSize || 1) * 20, 50);
+    if (Math.abs(near - this.camera.near) / this.camera.near > 0.05 || Math.abs(far - this.camera.far) / this.camera.far > 0.05) {
+      this.camera.near = near;
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  // ---- picking ----------------------------------------------------------------------------
+
+  setRay(clientX, clientY) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+  }
+
+  /** @returns {{kind, name, robot, handle?, point, object} | null} */
+  pick(clientX, clientY) {
+    if (!this.robots.length) return null;
+    this.setRay(clientX, clientY);
+    let best = null;
+    for (const robot of this.robots) {
+      const p = this.pickRobot(robot);
+      if (p && (!best || p.distance < best.distance)) best = p;
+    }
+    return best;
+  }
+
+  pickRobot(robot) {
+    const hits = this.raycaster.intersectObject(robot.root, true);
+    let visual = null;
+    let collision = null;
+    let marker = null;
+    for (const h of hits) {
+      if (!isShown(h.object)) continue;
+      const pick = pickOf(h.object);
+      if (!pick) continue;
+      const res = { ...pick, robot, point: h.point.clone(), object: h.object, distance: h.distance };
+      if (pick.kind !== 'link') marker = marker || res;
+      else if (pick.collision) collision = collision || res;
+      else visual = visual || res;
+      if (visual && marker) break;
+    }
+    // Collision shapes are translucent overlays: they only win when nothing visual was hit.
+    const mesh = visual || collision;
+    // When the meshes are see-through, joints/frames inside them win the hover.
+    const seeThrough = robot.display.opacity < 0.95 || !robot.display.links || mesh === collision;
+    if (marker && (!mesh || seeThrough || marker.distance <= mesh.distance)) return marker;
+    return mesh;
+  }
+
+  setHovered(pick) {
+    const prev = this.hovered;
+    this.hovered = pick;
+    const same = prev && pick && prev.robot === pick.robot && prev.kind === pick.kind && prev.name === pick.name;
+    if (!this.drag) {
+      if (prev?.robot && prev.robot !== pick?.robot) {
+        prev.robot.highlight(null);
+        prev.robot.setActiveJoint(null);
+      }
+      pick?.robot?.highlight(pick);
+      pick?.robot?.setActiveJoint(this.activeJointFor(pick));
+    }
+    this.updateCursor();
+    if (!same || pick) this.onHover(pick, this.pointer?.x, this.pointer?.y);
+  }
+
+  /** Joint whose limits to feature while hovering `pick`. */
+  activeJointFor(pick) {
+    if (!pick?.robot) return null;
+    if (pick.kind === 'joint') return pick.robot.joints.get(pick.name)?.limit ? pick.name : null;
+    return this.draggableJoint(pick, true);
+  }
+
+  draggableJoint(pick, ignoreLive = false) {
+    const robot = pick?.robot;
+    if (!robot || !this.manualMode || (!ignoreLive && !this.canDrag(robot))) return null;
+    if (pick.kind === 'joint') {
+      const j = robot.joints.get(pick.name)?.data;
+      return j && ['revolute', 'continuous', 'prismatic'].includes(j.type) ? pick.name : null;
+    }
+    if (pick.kind === 'link') return robot.findDriveJoint(pick.name);
+    return null;
+  }
+
+  updateCursor() {
+    const el = this.renderer.domElement;
+    if (this.drag) el.style.cursor = 'grabbing';
+    else if (this.draggableJoint(this.hovered)) el.style.cursor = 'grab';
+    else el.style.cursor = this.hovered ? 'pointer' : '';
+  }
+
+  // ---- pointer handling ------------------------------------------------------------------------
+
+  handleDown(e) {
+    if (e.target !== this.renderer.domElement) return;
+    this.down = { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button };
+    // Any modifier (e.g. Alt) means "move the camera", even when starting on the robot.
+    if (e.button !== 0 || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
+    const pick = this.pick(e.clientX, e.clientY);
+    const jointName = this.draggableJoint(pick);
+    if (!jointName) return;
+
+    // Start dragging a joint instead of orbiting.
+    const robot = pick.robot;
+    this.controls.enabled = false;
+    this.renderer.domElement.setPointerCapture(e.pointerId);
+    const j = robot.joints.get(jointName);
+    const { master, factor } = robot.resolveMimic(jointName);
+    // Track the grabbed point in the moving frame so it follows the joint.
+    robot.root.updateWorldMatrix(true, true);
+    const grabLocal = j.motion.worldToLocal(pick.point.clone());
+    this.drag = { robot, joint: jointName, master, factor, grabLocal, last: { x: e.clientX, y: e.clientY }, pick };
+    robot.highlight({ kind: 'joint', name: jointName });
+    robot.setActiveJoint(jointName);
+    this.updateCursor();
+    this.onDragStart(robot, jointName);
+  }
+
+  handleMove(e) {
+    this.pointer = { x: e.clientX, y: e.clientY };
+    if (this.drag) {
+      this.dragTo(e.clientX, e.clientY);
+      this.onHover({ kind: 'joint', name: this.drag.joint, robot: this.drag.robot, dragging: true }, e.clientX, e.clientY);
+      return;
+    }
+    this.hoverDirty = true;
+  }
+
+  handleUp(e) {
+    const down = this.down;
+    this.down = null;
+    if (this.drag) {
+      const { joint, robot } = this.drag;
+      this.drag = null;
+      this.controls.enabled = true;
+      robot.setActiveJoint(null);
+      robot.highlight(null);
+      this.hovered = null;
+      this.hoverDirty = true;
+      this.updateCursor();
+      this.onDragEnd(robot, joint);
+    }
+    if (down && down.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
+      this.onClick(this.pick(e.clientX, e.clientY));
+    }
+  }
+
+  /** The joint a scroll over `pick` turns: a joint marker, or a link frame's own (parent) joint. */
+  wheelJoint(pick) {
+    if (pick?.kind === 'joint') return this.draggableJoint(pick);
+    if (pick?.kind === 'frame' && pick.robot.model) {
+      const jn = pick.robot.model.parentJoint.get(pick.name);
+      return jn ? this.draggableJoint({ ...pick, kind: 'joint', name: jn }) : null;
+    }
+    return null;
+  }
+
+  /**
+   * Scroll over a joint (marker or its frame) to move it, in steps of 2° (Shift: 0.2°), or
+   * 1/50 of a prismatic joint's range (Shift: 1/500). Anywhere else the wheel zooms as usual.
+   */
+  handleWheel(e) {
+    if (e.target !== this.renderer.domElement || this.drag || e.ctrlKey || e.metaKey) return; // Ctrl+wheel = pinch zoom
+    const pick = this.pick(e.clientX, e.clientY);
+    const name = this.wheelJoint(pick);
+    if (!name) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const robot = pick.robot;
+    const j = robot.joints.get(name);
+    const { master, factor } = robot.resolveMimic(name);
+    if (!j || !master) return;
+    // Shift+wheel scrolls sideways in most browsers, so take whichever delta is set.
+    const raw = e.deltaY || e.deltaX;
+    const px = raw * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+    const notches = Math.max(-5, Math.min(5, -px / 100)); // one wheel notch ~ 100 px; up = more
+    const fine = e.shiftKey ? 0.1 : 1;
+    let step;
+    if (j.data.type === 'prismatic') {
+      const { lower, upper } = j.data.limit || {};
+      step = Number.isFinite(lower) && Number.isFinite(upper) && upper > lower ? (upper - lower) / 50 : 0.01;
+    } else step = (2 * Math.PI) / 180;
+    const current = robot.values.get(master) ?? 0;
+
+    if (this.wheel?.robot !== robot || this.wheel?.joint !== name) {
+      this.endWheel();
+      this.wheel = { robot, joint: name };
+      robot.setActiveJoint(name);
+      this.onDragStart(robot, name);
+    }
+    clearTimeout(this.wheel.timer);
+    this.wheel.timer = setTimeout(() => this.endWheel(), 700);
+    this.onDragJoint(robot, master, current + (notches * step * fine) / factor);
+  }
+
+  endWheel() {
+    if (!this.wheel) return;
+    clearTimeout(this.wheel.timer);
+    const { robot, joint } = this.wheel;
+    this.wheel = null;
+    this.hoverDirty = true;
+    this.onDragEnd(robot, joint);
+  }
+
+  /**
+   * Turn pointer motion into a joint value change.
+   *  revolute/continuous: angle swept around the joint axis on the plane through the joint
+   *    origin (falls back to a screen-space tangent when that plane is seen edge-on).
+   *  prismatic: motion along the axis on a camera-facing plane containing the axis.
+   * Each step is measured from the grabbed point's *current* position, so the grabbed
+   * point tracks the cursor and clamping at limits never accumulates error.
+   */
+  dragTo(clientX, clientY) {
+    const d = this.drag;
+    const robot = d.robot;
+    const j = robot.joints.get(d.joint);
+    if (!j || !d.master || robot.disposed) return;
+    robot.root.updateWorldMatrix(true, true);
+    const origin = j.origin.getWorldPosition(new THREE.Vector3());
+    const axis = j.axis.clone().transformDirection(j.origin.matrixWorld);
+    const grab = j.motion.localToWorld(d.grabLocal.clone());
+    this.setRay(clientX, clientY);
+    const ray = this.raycaster.ray;
+    let delta = 0;
+
+    if (j.data.type === 'prismatic') {
+      const n = ray.direction.clone().addScaledVector(axis, -ray.direction.dot(axis));
+      if (n.lengthSq() < 1e-6) return;
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), grab);
+      const hit = ray.intersectPlane(plane, new THREE.Vector3());
+      if (!hit) return;
+      delta = hit.sub(grab).dot(axis);
+    } else {
+      const facing = Math.abs(ray.direction.dot(axis));
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(axis, origin);
+      const hit = facing > 0.2 ? ray.intersectPlane(plane, new THREE.Vector3()) : null;
+      const a = plane.projectPoint(grab, new THREE.Vector3()).sub(origin);
+      if (hit && a.length() > 1e-6) {
+        const b = hit.sub(origin);
+        if (b.length() < 1e-6) return;
+        delta = Math.atan2(axis.dot(a.clone().cross(b)), a.dot(b));
+      } else {
+        // Edge-on: move along the screen-space direction the grabbed point travels when the joint turns.
+        const tangent = axis.clone().cross(grab.clone().sub(origin));
+        if (tangent.lengthSq() < 1e-12) return;
+        const eps = 1e-3;
+        const p0 = this.toScreen(grab);
+        const p1 = this.toScreen(grab.clone().addScaledVector(tangent, eps));
+        const s = { x: (p1.x - p0.x) / eps, y: (p1.y - p0.y) / eps }; // px per radian
+        const s2 = s.x * s.x + s.y * s.y;
+        if (s2 < 1) return;
+        const m = { x: clientX - d.last.x, y: clientY - d.last.y };
+        delta = (m.x * s.x + m.y * s.y) / s2;
+      }
+    }
+    d.last = { x: clientX, y: clientY };
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const current = robot.values.get(d.master) ?? 0;
+    this.onDragJoint(robot, d.master, current + delta / d.factor);
+  }
+
+  /** Stop drawing and give the WebGL context back (browsers only allow about 16 at once). */
+  dispose() {
+    this.renderer.setAnimationLoop(null);
+    this.resizeObserver.disconnect();
+    clearTimeout(this.wheel?.timer);
+    this.controls.dispose();
+    // Cached meshes outlive this renderer, and would keep it in memory through their dispose listeners.
+    this.scene.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [o.material].flat()) {
+        if (!m) continue;
+        for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+        m.dispose();
+      }
+    });
+    this.scene.environment.dispose();
+    this.key.shadow.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.renderer.domElement.remove();
+    this.labels.domElement.remove();
+  }
+
+  toScreen(p) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const v = p.clone().project(this.camera);
+    return { x: (v.x * 0.5 + 0.5) * r.width, y: (-v.y * 0.5 + 0.5) * r.height };
+  }
+}
+
+function pickOf(obj) {
+  for (let o = obj; o; o = o.parent) if (o.userData.pick) return o.userData.pick;
+  return null;
+}
+
+function isShown(obj) {
+  for (let o = obj; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+
+/** Bounds of an object's meshes in the object's own frame. */
+function localBounds(obj) {
+  obj.updateWorldMatrix(true, true);
+  const inv = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  const m = new THREE.Matrix4();
+  obj.traverse((o) => {
+    if (!o.isMesh || !o.geometry || (o.material && o.material.visible === false)) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    tmp.copy(o.geometry.boundingBox).applyMatrix4(m.multiplyMatrices(inv, o.matrixWorld));
+    box.union(tmp);
+  });
+  return box;
+}
+
+function boxEdges(b) {
+  const { min: a, max: c } = b;
+  const p = [
+    [a.x, a.y, a.z], [c.x, a.y, a.z], [c.x, c.y, a.z], [a.x, c.y, a.z],
+    [a.x, a.y, c.z], [c.x, a.y, c.z], [c.x, c.y, c.z], [a.x, c.y, c.z],
+  ];
+  const edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
+  const geo = new LineSegmentsGeometry();
+  geo.setPositions(edges.flatMap((i) => p[i]));
+  return geo;
+}

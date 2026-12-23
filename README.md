@@ -1,0 +1,105 @@
+# 3dview
+
+The Dot Robots 3D view as one HTML element, for reveal.js slides and other web pages. A YAML file says what to
+show, and words in the text can be linked to parts of the model.
+
+```html
+<script type="module" src="3dview.js"></script>
+
+<a href="3d:gripper">The gripper</a> holds things.
+<dot-3dview src="arm.yaml"></dot-3dview>
+```
+
+In Markdown slides a linked word is `[the gripper](3d:gripper)`. The `learning` repo's slides already load
+3dview; its **3D view** deck is a working example.
+
+- Point at a word and its part lights up; point at a part and its word does
+- Click either to keep it on, and click again to let go
+- Drag the background to turn the model, drag a robot's part to move its joint, double-click to reset the view
+
+## Build
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+`dist/` then has `3dview.js` and `occt/` (the STEP reader, only fetched when needed). Keep them together, and
+serve them over http.
+
+## Files it opens
+
+URDF, STEP, IGES, BREP, STL, OBJ (with its .mtl), GLB/glTF, DAE, PLY and 3MF. A `src` can also be the 3D file itself.
+
+Paths are relative to the YAML file. Z is up; glTF files, and DAE files that say so, are Y-up and are turned.
+For others, set `up: y`. Coordinates are in the file's own units: metres for URDF and glTF, millimetres for STEP.
+
+## The YAML file
+
+Everything is optional. Mistakes are shown on the view.
+
+```yaml
+model: arm.urdf
+grid: true
+axes: false              # axes at the origin
+background: none         # any CSS background
+view: iso                # front, back, left, right, top, bottom
+                         # {from: [x, y, z], to: [x, y, z]}: camera position, and what it looks at
+                         # {from: top, fit: gripper, zoom: 1.5}: a side, a part to fill the view with
+joints: {elbow: 45}      # degrees, or metres for sliding joints
+drag: true               # joints can be dragged
+show: [joints, frames]   # for robots: joints, limits, frames, names, collision
+inspect: false           # true: shows part names, coordinates and camera views to copy into this file
+
+parts:
+  gripper:                     # the name to use in links
+    match: [hand, finger_*]    # names in the model; * is anything. Default: the name above
+    color: red                 # red, green, blue, orange, amber, purple, teal and gray are the theme's; or any CSS colour
+    opacity: 1
+    visible: true
+    label: Gripper
+    labelAt: [0.3, 0, 0.4]     # default: the middle of the part
+    hover:                     # while pointed at. Any of color, opacity, visible and label, and:
+      highlight: true
+      fade: true               # everything else goes see-through
+      view: {fit: gripper}     # from a word only, like joints
+      joints: {finger: 0.03}
+    click: {}                  # the same settings, for when it's clicked. Default: the same as hover
+```
+
+**Extra shapes** have the same settings as parts (except `match`), and are linked to in the same way:
+
+```yaml
+objects:
+  tip:   {type: point, at: [0, 0, 1], size: 0.02}
+  axis:  {type: line, from: [0, 0, 0], to: [0, 0, 1], width: 3, arrow: true, dashed: true}
+  path:  {type: line, points: [[0, 0, 0], [1, 0, 0], [1, 1, 0]]}
+  floor: {type: plane, at: [0, 0, 0], normal: [0, 0, 1], size: [2, 1], opacity: 0.25}
+```
+
+- `on: hand` makes a shape move with that part (its coordinates are still the scene's)
+- `onTop: true` shows it through the model
+
+**Several models:**
+
+```yaml
+models:
+  arm: arm.urdf
+  table: {src: table.step, position: [0, 0, -0.5], rotation: [0, 0, 90], scale: 0.001, up: z}
+```
+
+**Colour from the text:** give the word a colour, and a part takes it:
+`[the arm](3d:arm) <!-- .element: style="color: teal" -->`
+
+**From JavaScript** (a deck's `deck.js`): `document.querySelector('dot-3dview').hover('gripper')`, and `hover(null)` to end it.
+
+## How it is built
+
+- `src/viewer/`, `src/urdf/`: the 3D engine, from the live viewer and urdf-editor
+- `src/config.js`: reads and checks the YAML
+- `src/scene.js`: models, parts, shapes, labels
+- `src/index.js`: the element, and the linked words
+
+Only views on screen are running. STEP, IGES and BREP are read by [occt-import-js](https://github.com/kovacsv/occt-import-js)
+(LGPL-2.1, unmodified, licences in `dist/occt/`).

@@ -83,6 +83,7 @@ export class Scene {
     viewer.setGrid(config.grid);
     viewer.setWorldFrame({ visible: config.axes });
     viewer.manualMode = config.drag;
+    viewer.flat = !config.perspective;
     this.refresh();
     this.show(config.view, false);
   }

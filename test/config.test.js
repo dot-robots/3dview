@@ -7,6 +7,8 @@ test('short form and defaults', () => {
   assert.deepEqual(c.models.get('model'), { src: 'arm.urdf', position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 });
   assert.equal(c.grid, true);
   assert.equal(c.fadeEdges, false);
+  assert.equal(c.perspective, true);
+  assert.equal(parseConfig('perspective: false').perspective, false);
   assert.equal(parseConfig('fadeEdges: true').fadeEdges, true);
   assert.deepEqual(c.parts.get('hand').match, ['hand']);
   assert.equal(c.parts.get('arm').color, '#2f6fd0');

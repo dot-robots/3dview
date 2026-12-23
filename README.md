@@ -48,6 +48,7 @@ fadeEdges: true          # the edges fade into the page
 view: iso                # front, back, left, right, top, bottom
                          # {from: [x, y, z], to: [x, y, z]}: camera position, and what it looks at
                          # {from: top, fit: gripper, zoom: 1.5}: a side, a part to fill the view with
+perspective: true        # false: no perspective, so with view: top it's a plan from straight above
 joints: {elbow: 45}      # degrees, or metres for sliding joints
 drag: true               # joints can be dragged
 show: [joints, frames]   # for robots: joints, limits, frames, names, collision

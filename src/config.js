@@ -12,7 +12,7 @@ export const VIEWS = {
 };
 const SHOW = ['joints', 'limits', 'frames', 'names', 'collision'];
 
-const TOP = ['model', 'models', 'grid', 'axes', 'background', 'fadeEdges', 'view', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
+const TOP = ['model', 'models', 'grid', 'axes', 'background', 'fadeEdges', 'view', 'perspective', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
 const MODEL = ['src', 'position', 'rotation', 'scale', 'up'];
 const LOOK = ['color', 'opacity', 'visible', 'label'];
 const ACTION = [...LOOK, 'highlight', 'fade', 'view', 'joints'];
@@ -128,6 +128,7 @@ export function parseConfig(text) {
     inspect: c.inspect ?? false,
     background: c.background,
     fadeEdges: c.fadeEdges ?? false,
+    perspective: c.perspective ?? true,
     view: view(c.view ?? 'iso', 'view'),
     joints: jointValues(c.joints ?? {}, 'joints'),
   };

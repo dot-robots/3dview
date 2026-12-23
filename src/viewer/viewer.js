@@ -62,6 +62,8 @@ export class Viewer {
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.001, 1000);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(1.2, 1.0, 0.8);
+    this.flat = false; // true: no perspective
+    this.flatCamera = new THREE.OrthographicCamera();
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -351,6 +353,25 @@ export class Viewer {
     return { position: center.clone().addScaledVector(new THREE.Vector3(...dir).normalize(), dist), target: center };
   }
 
+  /** The camera to draw and pick with. The flat one follows the other, which the controls move. */
+  get viewCamera() {
+    if (!this.flat) return this.camera;
+    const cam = this.flatCamera;
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const back = (this.sceneSize || 1) * 20; // further back, so zooming in doesn't cut into the model or the grid
+    cam.quaternion.copy(this.camera.quaternion);
+    cam.position.copy(this.camera.position).addScaledVector(_v.set(0, 0, 1).applyQuaternion(cam.quaternion), back);
+    cam.top = dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)); // the same size at the target as with perspective
+    cam.bottom = -cam.top;
+    cam.right = cam.top * this.camera.aspect;
+    cam.left = -cam.right;
+    cam.near = 0;
+    cam.far = dist + back * 2;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    return cam;
+  }
+
   /** Where the camera is, to come back to it later with flyTo(). */
   get cameraView() {
     return { position: this.camera.position.clone(), target: this.controls.target.clone() };
@@ -414,8 +435,9 @@ export class Viewer {
       this.hoverDirty = false;
       this.setHovered(this.pick(this.pointer.x, this.pointer.y));
     }
-    this.renderer.render(this.scene, this.camera);
-    this.labels.render(this.scene, this.camera);
+    const camera = this.viewCamera;
+    this.renderer.render(this.scene, camera);
+    this.labels.render(this.scene, camera);
   }
 
   /** Keep near/far proportional to the viewing distance (small robots and big maps). */
@@ -435,7 +457,7 @@ export class Viewer {
   setRay(clientX, clientY) {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(ndc, this.viewCamera);
   }
 
   /** @returns {{kind, name, robot, handle?, point, object} | null} */
@@ -709,7 +731,7 @@ export class Viewer {
 
   toScreen(p) {
     const r = this.renderer.domElement.getBoundingClientRect();
-    const v = p.clone().project(this.camera);
+    const v = p.clone().project(this.viewCamera);
     return { x: (v.x * 0.5 + 0.5) * r.width, y: (-v.y * 0.5 + 0.5) * r.height };
   }
 }

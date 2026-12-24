@@ -82,6 +82,8 @@ export class Scene {
     viewer.setRobots(this.views);
     viewer.setGrid(config.grid);
     viewer.setWorldFrame({ visible: config.axes });
+    viewer.setViewAxes({ visible: config.viewAxes });
+    viewer.setNavigation(config.mouse);
     viewer.manualMode = config.drag;
     viewer.flat = !config.perspective;
     this.refresh();
@@ -99,7 +101,7 @@ export class Scene {
       if (!model) throw new Error(`${m.src}: ${diagnostics.find((d) => d.severity === 'error')?.message || 'not a readable URDF'}`);
       const on = (name) => this.config.show.includes(name);
       view = new RobotView(model, library(url), {
-        display: { ...DEFAULT_DISPLAY, joints: on('joints'), limits: on('limits'), frames: on('frames'), names: on('names'), collision: on('collision') },
+        display: { ...DEFAULT_DISPLAY, joints: on('joints'), limits: on('limits'), frames: on('frames'), names: on('names'), collision: on('collision'), connections: on('connections') },
       });
       await view.ready;
       for (const e of view.meshErrors) this.errors.push(e.error);

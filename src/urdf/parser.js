@@ -289,6 +289,24 @@ export function parseURDF(text) {
       warn(el, `A ${type} joint requires a <limit lower=".." upper=".." effort=".." velocity=".."/> element.`);
     }
 
+    const safetyEl = kid(el, 'safety_controller');
+    let safety = null;
+    if (safetyEl) {
+      const has = safetyEl.hasAttribute('soft_lower_limit') || safetyEl.hasAttribute('soft_upper_limit');
+      safety = {
+        // The URDF spec's defaults: 0 for all of them.
+        soft: has ? { lower: num(safetyEl, 'soft_lower_limit', 0), upper: num(safetyEl, 'soft_upper_limit', 0) } : null,
+        kPosition: num(safetyEl, 'k_position', 0),
+        kVelocity: safetyEl.hasAttribute('k_velocity') ? num(safetyEl, 'k_velocity', 0) : null,
+      };
+      if (safety.kVelocity === null) warn(safetyEl, '<safety_controller> needs a k_velocity.');
+      const { soft } = safety;
+      if (soft && soft.lower > soft.upper) warn(safetyEl, `soft_lower_limit (${soft.lower}) is greater than soft_upper_limit (${soft.upper}).`);
+      else if (soft && limit && (type === 'revolute' || type === 'prismatic') && (soft.lower < limit.lower || soft.upper > limit.upper)) {
+        warn(safetyEl, `The soft limits (${soft.lower} to ${soft.upper}) should be within the joint's limits (${limit.lower} to ${limit.upper}).`);
+      }
+    }
+
     const mimicEl = kid(el, 'mimic');
     const mimic = mimicEl
       ? {
@@ -308,6 +326,7 @@ export function parseURDF(text) {
       origin: parseOrigin(el),
       axis,
       limit,
+      safety,
       mimic,
       dynamics: dynEl ? { damping: num(dynEl, 'damping', 0), friction: num(dynEl, 'friction', 0) } : null,
       pos: posOf(el),

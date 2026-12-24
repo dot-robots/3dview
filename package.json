@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Dot Robots 3D view for slides and web pages: models, labels and shapes set up in YAML and linked to the text",
   "scripts": {
-    "build": "vite build && mkdir -p dist/occt && cp node_modules/occt-import-js/dist/* dist/occt/",
+    "build": "vite build && vite build --mode engine && mkdir -p dist/occt && cp node_modules/occt-import-js/dist/* dist/occt/",
     "test": "node --test"
   },
   "author": "Dot Robots",
@@ -13,7 +13,9 @@
   "dependencies": {
     "js-yaml": "^5.6.1",
     "occt-import-js": "^0.0.23",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "three-bvh-csg": "^0.0.19",
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
     "vite": "^8.4.5"

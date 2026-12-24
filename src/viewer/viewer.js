@@ -7,8 +7,12 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { createFrameTriad } from './markers.js';
+import { NAVIGATION, dragAction } from './navigation.js';
+import { ViewAxes } from './view-axes.js';
 
 const _v = new THREE.Vector3();
+
+const MOUSE = { orbit: THREE.MOUSE.ROTATE, pan: THREE.MOUSE.PAN, zoom: THREE.MOUSE.DOLLY };
 
 const GRID_COLORS = {
   light: { major: 0xb4b4b4, minor: 0xdedede, shadow: 0.14 },
@@ -26,6 +30,11 @@ export class Viewer {
     this.container = container;
     this.robots = []; // visible RobotViews
     this.manualMode = true;
+    this.tool = null; // see setTool
+    this.cut = null; // the plane of a SectionView
+    this.handle = null; // see setHandle
+    this.overHandle = this.holding = false;
+    this.viewAxes = null; // see setViewAxes
     this.dark = false;
     this.onHover = onHover || (() => {});
     this.onClick = onClick || (() => {});
@@ -36,7 +45,7 @@ export class Viewer {
     this.onFrame = onFrame || (() => {});
 
     // Renderer -----------------------------------------------------------------------
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -69,6 +78,7 @@ export class Viewer {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
     this.controls.screenSpacePanning = true;
+    this.setNavigation('default');
 
     // Everything placed in the world (robots, sensor displays) lives under this group.
     this.world = new THREE.Group();
@@ -145,6 +155,8 @@ export class Viewer {
     el.addEventListener('pointerleave', () => {
       if (this.drag) return;
       this.pointer = null;
+      this.overHandle = false;
+      this.tool?.hover(null);
       this.setHovered(null);
     });
 
@@ -152,6 +164,51 @@ export class Viewer {
     this.resizeObserver.observe(container);
     this.resize();
     this.renderer.setAnimationLoop(() => this.render());
+  }
+
+  /** Whose mouse controls to use: a key of NAVIGATION. */
+  setNavigation(id) {
+    this.nav = NAVIGATION[id] || NAVIGATION.default;
+    this.controls.mouseButtons = { LEFT: MOUSE.orbit, MIDDLE: MOUSE.zoom, RIGHT: MOUSE.pan };
+  }
+
+  /** Something that takes over hovering and clicking (see Measure): { hover(x, y), click(x, y), update() }, or null. The camera still moves. */
+  setTool(tool) {
+    if (tool) this.setHovered(null);
+    this.tool = tool;
+    this.hoverDirty = true;
+    this.updateCursor();
+  }
+
+  /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end() }, or null. */
+  setHandle(handle) {
+    if (this.holding) this.letGo();
+    this.handle = handle;
+    this.hoverDirty = true;
+  }
+
+  letGo() {
+    this.holding = false;
+    this.controls.enabled = true;
+    this.hoverDirty = true;
+    this.handle.end();
+  }
+
+  /**
+   * The world's x, y and z as this camera sees them, in a corner. It can be dragged elsewhere.
+   * at: [0, 0] is the top left of the view, [1, 1] the bottom right. onMove(at) when it was dragged.
+   */
+  setViewAxes({ visible, at = [1, 1], onMove }) {
+    this.viewAxes?.dispose();
+    this.viewAxes = visible ? new ViewAxes(this.container, { at, onMove }) : null;
+  }
+
+  /** An empty group in the world, to put a robot's root in. */
+  addGroup(name) {
+    const group = new THREE.Group();
+    group.name = name;
+    this.world.add(group);
+    return group;
   }
 
   /** The robots that are shown (and can be hovered/dragged). */
@@ -433,8 +490,17 @@ export class Viewer {
     this.maybeRefitGround(now);
     if (this.hoverDirty && this.pointer && !this.drag) {
       this.hoverDirty = false;
-      this.setHovered(this.pick(this.pointer.x, this.pointer.y));
+      const { x, y } = this.pointer;
+      this.overHandle = this.holding || !!this.handle?.over(x, y, this.pick(x, y));
+      if (this.overHandle) {
+        this.tool?.hover(null);
+        this.setHovered(null);
+      } else if (this.tool) this.tool.hover(this.pointer.x, this.pointer.y);
+      else this.setHovered(this.pick(this.pointer.x, this.pointer.y));
     }
+    this.updateCursor();
+    this.tool?.update();
+    this.viewAxes?.update(this.camera);
     const camera = this.viewCamera;
     this.renderer.render(this.scene, camera);
     this.labels.render(this.scene, camera);
@@ -481,7 +547,8 @@ export class Viewer {
       if (!isShown(h.object)) continue;
       const pick = pickOf(h.object);
       if (!pick) continue;
-      const res = { ...pick, robot, point: h.point.clone(), object: h.object, distance: h.distance };
+      if (this.cut && pick.kind === 'link' && this.cut.distanceToPoint(h.point) < 0) continue;
+      const res = { ...pick, robot, point: h.point.clone(), object: h.object, faceIndex: h.faceIndex, distance: h.distance };
       if (pick.kind !== 'link') marker = marker || res;
       else if (pick.collision) collision = collision || res;
       else visual = visual || res;
@@ -520,7 +587,7 @@ export class Viewer {
 
   draggableJoint(pick, ignoreLive = false) {
     const robot = pick?.robot;
-    if (!robot || !this.manualMode || (!ignoreLive && !this.canDrag(robot))) return null;
+    if (!robot || this.tool || !this.manualMode || (!ignoreLive && !this.canDrag(robot))) return null;
     if (pick.kind === 'joint') {
       const j = robot.joints.get(pick.name)?.data;
       return j && ['revolute', 'continuous', 'prismatic'].includes(j.type) ? pick.name : null;
@@ -531,7 +598,9 @@ export class Viewer {
 
   updateCursor() {
     const el = this.renderer.domElement;
-    if (this.drag) el.style.cursor = 'grabbing';
+    if (this.holding || this.overHandle) el.style.cursor = this.holding ? 'grabbing' : 'grab';
+    else if (this.tool) el.style.cursor = 'crosshair';
+    else if (this.drag) el.style.cursor = 'grabbing';
     else if (this.draggableJoint(this.hovered)) el.style.cursor = 'grab';
     else el.style.cursor = this.hovered ? 'pointer' : '';
   }
@@ -541,9 +610,25 @@ export class Viewer {
   handleDown(e) {
     if (e.target !== this.renderer.domElement) return;
     this.down = { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button };
+    this.controls.zoomSpeed = 1; // the wheel may have turned it around
+    if (this.nav.drag && e.pointerType !== 'touch') {
+      // OrbitControls, next to get this event, swaps orbit and pan while Ctrl or Shift is held: swapped here first.
+      let action = dragAction(this.nav, e);
+      if (e.ctrlKey || e.metaKey || e.shiftKey) action = { orbit: 'pan', pan: 'orbit' }[action] || action;
+      const button = MOUSE[action] ?? null;
+      this.controls.mouseButtons = { LEFT: button, MIDDLE: button, RIGHT: button };
+      this.heldButtons = e.buttons;
+    }
     // Any modifier (e.g. Alt) means "move the camera", even when starting on the robot.
     if (e.button !== 0 || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
     const pick = this.pick(e.clientX, e.clientY);
+    if (this.handle?.over(e.clientX, e.clientY, pick)) {
+      this.holding = true;
+      this.controls.enabled = false;
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+      this.handle.start(e.clientX, e.clientY);
+      return;
+    }
     const jointName = this.draggableJoint(pick);
     if (!jointName) return;
 
@@ -563,8 +648,27 @@ export class Viewer {
     this.onDragStart(robot, jointName);
   }
 
+  /** Another button pressed or let go during a drag (FreeCAD: middle, then left too) comes as a move, not a pointerdown. */
+  changeButtons(e) {
+    if (!this.heldButtons || this.drag || e.buttons === this.heldButtons) return;
+    this.heldButtons = e.buttons;
+    const action = dragAction(this.nav, e);
+    if (!action) return; // what it was doing goes on
+    this.controls.mouseButtons.LEFT = MOUSE[action];
+    // Private, but the only way to change what a drag does halfway (no keys passed: nothing to swap).
+    this.controls._onMouseDown({ button: 0, clientX: e.clientX, clientY: e.clientY });
+  }
+
   handleMove(e) {
     this.pointer = { x: e.clientX, y: e.clientY };
+    this.changeButtons(e);
+    if (this.holding) {
+      if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) >= 4 || this.down.moved) { // less is a click
+        this.down.moved = true;
+        this.handle.move(e.clientX, e.clientY);
+      }
+      return;
+    }
     if (this.drag) {
       this.dragTo(e.clientX, e.clientY);
       this.onHover({ kind: 'joint', name: this.drag.joint, robot: this.drag.robot, dragging: true }, e.clientX, e.clientY);
@@ -576,6 +680,8 @@ export class Viewer {
   handleUp(e) {
     const down = this.down;
     this.down = null;
+    this.heldButtons = 0;
+    if (this.holding) this.letGo();
     if (this.drag) {
       const { joint, robot } = this.drag;
       this.drag = null;
@@ -587,8 +693,9 @@ export class Viewer {
       this.updateCursor();
       this.onDragEnd(robot, joint);
     }
-    if (down && down.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
-      this.onClick(this.pick(e.clientX, e.clientY));
+    if (down && down.button === 0 && !down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
+      if (this.tool) this.tool.click(e.clientX, e.clientY);
+      else this.onClick(this.pick(e.clientX, e.clientY));
     }
   }
 
@@ -607,6 +714,7 @@ export class Viewer {
    * 1/50 of a prismatic joint's range (Shift: 1/500). Anywhere else the wheel zooms as usual.
    */
   handleWheel(e) {
+    this.controls.zoomSpeed = this.nav.wheelBack && !e.ctrlKey ? -1 : 1; // Ctrl: a pinch, the same everywhere
     if (e.target !== this.renderer.domElement || this.drag || e.ctrlKey || e.metaKey) return; // Ctrl+wheel = pinch zoom
     const pick = this.pick(e.clientX, e.clientY);
     const name = this.wheelJoint(pick);
@@ -709,6 +817,7 @@ export class Viewer {
   /** Stop drawing and give the WebGL context back (browsers only allow about 16 at once). */
   dispose() {
     this.renderer.setAnimationLoop(null);
+    this.viewAxes?.dispose();
     this.resizeObserver.disconnect();
     clearTimeout(this.wheel?.timer);
     this.controls.dispose();
@@ -727,6 +836,12 @@ export class Viewer {
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
     this.labels.domElement.remove();
+  }
+
+  /** How much of the world a pixel covers at `p`. */
+  metresPerPixel(p) {
+    const deep = this.camera.position.distanceTo(this.flat ? this.controls.target : p);
+    return (2 * deep * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / this.renderer.domElement.clientHeight;
   }
 
   toScreen(p) {

@@ -36,6 +36,7 @@ export class MeshLibrary {
     this.blobUrls = new Map(); // lower path -> object URL
     this.cache = new Map(); // key -> { state, value, promise, error }
     this.urdfPath = ''; // path of the URDF within the opened files, for relative URIs
+    this.packages = new Map(); // ROS package name -> its folder in the opened files, which may be called something else
     this.baseUrl = null; // URL of the URDF when loaded over http
     this.resolver = null; // (uri) => url, when the URDF lives on the viewer server
 
@@ -77,6 +78,7 @@ export class MeshLibrary {
     this.blobUrls.clear();
     this.files = [];
     this.urdfPath = '';
+    this.packages.clear();
     for (const key of [...this.cache.keys()]) if (key.startsWith('file:')) this.cache.delete(key);
     this.textures?.clear();
   }
@@ -127,6 +129,10 @@ export class MeshLibrary {
       if (!pkg && !path.startsWith('/') && this.urdfPath) {
         const dir = this.urdfPath.split('/').slice(0, -1).join('/');
         const lower = normalizePath(`${dir}/${path}`).toLowerCase();
+        hit = this.files.find((f) => f.lower === lower) || null;
+      }
+      if (this.packages.has(pkg)) {
+        const lower = normalizePath(`${this.packages.get(pkg)}/${path.slice(pkg.length)}`).toLowerCase();
         hit = this.files.find((f) => f.lower === lower) || null;
       }
       hit = hit || this.findFile(path);

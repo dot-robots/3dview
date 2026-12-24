@@ -1,5 +1,6 @@
 // The YAML file: read, checked, and turned into one shape. No DOM or 3D here, so it can be tested in Node.
 import { load } from 'js-yaml';
+import { NAVIGATION } from './viewer/navigation.js';
 
 /** Colour names that mean the theme's colour. Any other CSS colour works too. */
 const PALETTE = {
@@ -10,9 +11,9 @@ export const VIEWS = {
   iso: [1.15, 0.85, 0.75], front: [1, 0, 0], back: [-1, 0, 0], left: [0, 1, 0], right: [0, -1, 0],
   top: [-0.001, 0, 1], bottom: [-0.001, 0, -1], // not quite vertical, or the camera can't tell which way is up
 };
-const SHOW = ['joints', 'limits', 'frames', 'names', 'collision'];
+const SHOW = ['joints', 'limits', 'frames', 'names', 'collision', 'connections'];
 
-const TOP = ['model', 'models', 'grid', 'axes', 'background', 'fadeEdges', 'view', 'perspective', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
+const TOP = ['model', 'models', 'grid', 'axes', 'viewAxes', 'background', 'fadeEdges', 'view', 'perspective', 'mouse', 'show', 'drag', 'joints', 'parts', 'objects', 'inspect'];
 const MODEL = ['src', 'position', 'rotation', 'scale', 'up'];
 const LOOK = ['color', 'opacity', 'visible', 'label'];
 const ACTION = [...LOOK, 'highlight', 'fade', 'view', 'joints'];
@@ -120,10 +121,13 @@ export function parseConfig(text) {
   for (const id of objects.keys()) if (parts.has(id)) throw new Error(`"${id}" is in both parts and objects: give one another name`);
   const show = [c.show ?? []].flat();
   for (const s of show) if (!SHOW.includes(s)) throw new Error(`show: unknown "${s}" (use ${SHOW.join(', ')})`);
+  if (c.mouse !== undefined && !Object.hasOwn(NAVIGATION, c.mouse)) throw new Error(`mouse: unknown "${c.mouse}" (use ${Object.keys(NAVIGATION).join(', ')})`);
   return {
     models, parts, objects, show,
     grid: c.grid ?? true,
     axes: c.axes ?? false,
+    viewAxes: c.viewAxes ?? false,
+    mouse: c.mouse ?? 'default',
     drag: c.drag ?? true,
     inspect: c.inspect ?? false,
     background: c.background,

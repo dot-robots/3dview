@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { MOVABLE_TYPES } from '../urdf/parser.js';
+import { distinctColors } from './colors.js';
+import { formatMass, linkMasses, massColors } from './masses.js';
 import {
+  createConnection,
   createFrameTriad,
   DOT_RED,
   createJointMarker,
@@ -19,7 +22,11 @@ export const DEFAULT_DISPLAY = {
   joints: true,
   frames: false,
   limits: true,
+  softLimits: true, // the safety controller's, on the limit markers
   names: false,
+  connections: false, // lines between the frames
+  partColors: false, // every part in a colour of its own (partColors), instead of the file's
+  masses: false, // each part's mass at its centre of mass, and in its colour (masses.js)
   opacity: 1,
   markerScale: 1,
 };
@@ -30,11 +37,21 @@ function applyOrigin(obj, origin) {
   obj.quaternion.setFromEuler(new THREE.Euler(origin.rpy[0], origin.rpy[1], origin.rpy[2], 'ZYX'));
 }
 
+function asOrigin(m) {
+  const e = new THREE.Euler().setFromRotationMatrix(m, 'ZYX');
+  return { xyz: new THREE.Vector3().setFromMatrixPosition(m).toArray(), rpy: [e.x, e.y, e.z] };
+}
+
 /** Effective limits for a joint, or null when it has none (continuous / missing). */
 export function jointLimits(j) {
   if (j.type === 'continuous') return null;
   if ((j.type === 'revolute' || j.type === 'prismatic') && j.limit) return { lower: j.limit.lower, upper: j.limit.upper };
   return null;
+}
+
+/** The safety controller's limits for a joint that can move, or null. */
+export function softLimits(j) {
+  return (MOVABLE_TYPES.has(j.type) && j.safety?.soft) || null;
 }
 
 /** Centre-of-mass marker: the classic black/white quartered ball. */
@@ -56,6 +73,12 @@ function createComMarker(size) {
   return g;
 }
 
+/** The link a mesh belongs to. */
+function partOf(o) {
+  while (o && !o.userData.pick) o = o.parent;
+  return o?.userData.pick.name;
+}
+
 function makeLabel(text, kind) {
   const el = document.createElement('div');
   el.className = `label3d label3d--${kind}`;
@@ -72,6 +95,7 @@ function makeLabel(text, kind) {
  *
  *   link.obj ─┬─ visual / collision groups
  *             ├─ frame triad + label
+ *             ├─ line to the child's frame
  *             └─ joint.origin (fixed <origin> transform) ─┬─ joint marker + limit marker + label
  *                                                         └─ joint.motion (q applied here) ── child link.obj
  */
@@ -87,8 +111,12 @@ export class RobotView {
     this.root.userData.robotView = this;
     this.pin = { joint: null, frame: null, collision: null }; // what the editor cursor is on
     this.xrayed = new Set();
+    this.masses = null; // see linkMasses, while display.masses is on
+    this.clashing = null; // names of the links that collide, which are see-through
     this.comMarker = null;
     this.links = new Map();
+    // Part name -> colour, for display.partColors. Links with nothing to see have none.
+    this.partColors = distinctColors([...model.links].filter(([, l]) => l.visuals.length).map(([name]) => name));
     this.joints = new Map();
     this.values = new Map(); // independent joint name -> value
     this.meshErrors = [];
@@ -113,6 +141,7 @@ export class RobotView {
       if (this.disposed) return;
       this.localBox = null;
       this.baseSize = this.computeBaseSize();
+      this.clearMasses();
       this.rebuildMarkers();
       this.applyDisplay();
       this.onUpdate();
@@ -154,6 +183,8 @@ export class RobotView {
       marker.userData.pick = { kind: 'joint', name };
       const label = makeLabel(name, 'joint');
       origin.add(marker, label);
+      const connection = createConnection();
+      this.links.get(j.parent).obj.add(connection.group);
       if (!j.mimic && MOVABLE_TYPES.has(j.type)) this.values.set(name, 0);
       this.joints.set(name, {
         data: j,
@@ -161,6 +192,7 @@ export class RobotView {
         motion,
         marker,
         label,
+        connection,
         limit: null,
         axis: new THREE.Vector3(...j.axis),
       });
@@ -257,7 +289,10 @@ export class RobotView {
         }
       });
       holder.add(obj);
-      if (kind === 'visual') this.applyOpacity(obj);
+      if (kind === 'visual') {
+        this.applyOpacity(obj);
+        this.applyPartColors(obj);
+      }
       if (this.highlighted?.kind === 'link') this.setLinkHighlight(this.highlighted.name, true);
     };
     if (entry.state === 'loading') pending.push(entry.promise.then(fill));
@@ -314,13 +349,14 @@ export class RobotView {
       j.marker.userData.pick = { kind: 'joint', name };
       j.origin.add(j.marker);
       j.marker.scale.setScalar(s);
+      this.updateConnection(j);
       if (j.limit) {
         j.origin.remove(j.limit.group);
         disposeTree(j.limit.group);
         j.limit = null;
       }
       if (MOVABLE_TYPES.has(j.data.type)) {
-        j.limit = createLimitMarker(j.data, s * 1.15, jointLimits(j.data));
+        j.limit = createLimitMarker(j.data, s * 1.15, jointLimits(j.data), this.display.softLimits ? softLimits(j.data) : null);
         j.limit.group.userData.pick = { kind: 'joint', name, handle: true };
         j.origin.add(j.limit.group);
         this.updateLimitMarker(name);
@@ -370,6 +406,13 @@ export class RobotView {
     return v < lim.lower - 1e-9 || v > lim.upper + 1e-9;
   }
 
+  /** Within the hard limits, but where the safety controller holds the joint back (if soft limits are shown). */
+  isPastSoftLimits(name) {
+    const soft = this.display.softLimits && softLimits(this.joints.get(name).data);
+    const v = this.getValue(name);
+    return !!soft && !this.isOutOfLimits(name) && (v < soft.lower - 1e-9 || v > soft.upper + 1e-9);
+  }
+
   /** Set an independent joint's value (mimic followers update too). Returns the applied value. */
   setValue(name, value, { clamp = true } = {}) {
     if (!this.values.has(name) || !Number.isFinite(value)) return this.getValue(name);
@@ -391,8 +434,15 @@ export class RobotView {
       j.motion.quaternion.setFromAxisAngle(j.axis, v);
     } else if (j.data.type === 'prismatic') {
       j.motion.position.copy(j.axis).multiplyScalar(v);
+      this.updateConnection(j);
     }
     this.updateLimitMarker(name);
+  }
+
+  /** The line reaches to the child's frame, which a sliding joint moves. */
+  updateConnection(j) {
+    const to = j.motion.position.clone().applyQuaternion(j.origin.quaternion).add(j.origin.position);
+    j.connection.update(to, (this.baseSize || 0) * this.display.markerScale);
   }
 
   updateLimitMarker(name) {
@@ -414,18 +464,52 @@ export class RobotView {
   // ---- display -------------------------------------------------------------------
 
   setDisplay(partial) {
-    const scaleChanged = partial.markerScale !== undefined && partial.markerScale !== this.display.markerScale;
+    const rebuild = ['markerScale', 'softLimits'].some((k) => partial[k] !== undefined && partial[k] !== this.display[k]);
     Object.assign(this.display, partial);
-    if (scaleChanged) this.rebuildMarkers();
+    if (rebuild) {
+      this.clearMasses();
+      this.rebuildMarkers();
+    }
     this.applyDisplay();
+  }
+
+  clearMasses() {
+    for (const l of this.links.values()) {
+      if (!l.mass) continue;
+      l.mass.traverse((o) => o.isCSS2DObject && o.element.remove());
+      l.mass.removeFromParent();
+      disposeTree(l.mass);
+      l.mass = null;
+    }
+    this.masses = null;
+  }
+
+  showMasses() {
+    if (this.display.masses === !!this.masses) return;
+    this.clearMasses();
+    if (!this.display.masses) return;
+    this.masses = linkMasses(this);
+    this.massColors = massColors(this.masses);
+    for (const [name, m] of this.masses) {
+      const l = this.links.get(name);
+      l.mass = new THREE.Group();
+      if (m.mass) l.mass.position.set(...l.data.inertial.origin.xyz);
+      else l.mass.position.copy(l.obj.worldToLocal(new THREE.Box3().setFromObject(l.data.visuals.length ? l.visual : l.collision).getCenter(new THREE.Vector3())));
+      if (m.mass) l.mass.add(createComMarker(this.baseSize * this.display.markerScale * 0.7));
+      const label = makeLabel(`${formatMass(m.mass)}${m.problem && m.mass ? '?' : ''}`, `mass${m.problem ? ` label3d--mass-${m.problem}` : ''}`);
+      label.visible = true;
+      l.mass.add(label);
+      l.obj.add(l.mass);
+    }
   }
 
   applyDisplay() {
     const d = this.display;
+    this.showMasses();
     const pin = this.pin;
     for (const [name, l] of this.links) {
       l.visual.visible = d.links;
-      l.collision.visible = d.collision || pin.collision === name;
+      l.collision.visible = d.collision || pin.collision === name || (this.clashShapes === 'collision' && !!this.clashing?.has(name));
       l.frame.visible = d.frames || pin.frame === name;
       l.label.visible = d.names && (d.frames || d.links);
     }
@@ -433,8 +517,41 @@ export class RobotView {
       j.marker.visible = d.joints || pin.joint === name;
       if (j.limit) j.limit.group.visible = d.limits || this.activeJoint === name || pin.joint === name;
       j.label.visible = d.names && d.joints;
+      j.connection.group.visible = d.connections;
     }
     this.applyOpacity(this.root);
+    for (const l of this.links.values()) this.applyPartColors(l.visual);
+  }
+
+  /** The part's own colour (display.partColors) or its mass's, or back to what the file says. */
+  applyPartColors(root) {
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const colors = this.display.masses ? this.massColors : this.display.partColors ? this.partColors : null;
+      const want = colors?.get(partOf(o)) ?? null;
+      for (const m of [o.material].flat()) {
+        if ((m.userData.partColor ?? null) === want || !m.color) continue;
+        const base = (m.userData.baseLook ??= { color: m.color.clone(), map: m.map, vertexColors: m.vertexColors });
+        m.userData.partColor = want;
+        if (want) m.color.set(want);
+        else m.color.copy(base.color);
+        // Textures and vertex colours would tint it.
+        if (base.map) m.map = want ? null : base.map;
+        m.vertexColors = !want && base.vertexColors;
+        m.needsUpdate = true;
+      }
+    });
+  }
+
+  /** See CollisionCheck. `links`: a Set of names, or null; `shapes`: 'visual' or 'collision'. */
+  setClashing(links, shapes = 'visual') {
+    const names = (set) => [...(set || [])].join('\n');
+    if (names(links) === names(this.clashing) && shapes === this.clashShapes) return;
+    this.clashing = links;
+    this.clashShapes = shapes;
+    // Collision shapes are red, as the overlap is: blue while they're what is checked.
+    this.collisionMaterial.color.set(links && shapes === 'collision' ? 0x2f6fd0 : DOT_RED);
+    this.applyDisplay();
   }
 
   /**
@@ -536,9 +653,9 @@ export class RobotView {
   }
 
   applyOpacity(root) {
-    const op = this.display.opacity;
     root.traverse((o) => {
       if (!o.isMesh || !this.isVisualMesh(o)) return;
+      const op = this.display.opacity * (this.clashing?.has(partOf(o)) ? 0.3 : 1);
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
         const base = m.userData.baseOpacity ?? 1;
@@ -614,6 +731,29 @@ export class RobotView {
     return m;
   }
 
+  /** Where `link` is in `parent`'s frame with every joint at 0: the <origin> of a joint that would hold it there. */
+  originIn(link, parent) {
+    const pose = (name) => {
+      const m = new THREE.Matrix4();
+      const step = new THREE.Object3D();
+      for (let jn = this.model.parentJoint.get(name); jn; jn = this.model.parentJoint.get(this.model.joints.get(jn).parent)) {
+        applyOrigin(step, this.model.joints.get(jn).origin);
+        step.updateMatrix();
+        m.premultiply(step.matrix);
+      }
+      return m;
+    };
+    return asOrigin(pose(parent).invert().multiply(pose(link)));
+  }
+
+  /** The <origin> with which a joint would be at 0 where it is now. */
+  originNow(name) {
+    const { origin, motion } = this.joints.get(name);
+    origin.updateMatrix();
+    motion.updateMatrix();
+    return asOrigin(origin.matrix.clone().multiply(motion.matrix));
+  }
+
   // ---- info for tooltips -------------------------------------------------------------
 
   /** Pose of an object relative to the robot root, as xyz + rpy. */
@@ -629,6 +769,7 @@ export class RobotView {
 
   dispose() {
     this.disposed = true;
+    this.clearMasses();
     this.root.removeFromParent();
     for (const l of this.links.values()) l.label.removeFromParent();
     for (const j of this.joints.values()) j.label.removeFromParent();

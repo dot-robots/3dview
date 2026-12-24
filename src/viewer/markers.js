@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 
 // Brand palette (docs/assets/branding/color_palette.svg)
 export const DOT_RED = 0xc73737;
@@ -11,6 +14,11 @@ export function setMarkerInk(dark) {
   INK = dark ? 0xeeeeee : 0x000000;
 }
 
+const SOFT_COLOR = 0xe0a100; // between a joint's soft and hard limits
+// Between frames: teal, apart from the axes and the joints. Lighter at the parent, deeper at the child.
+const CONNECTION_FROM = 0x5fd3c6;
+const CONNECTION_TO = 0x0b6e75;
+const CONNECTION_MIDDLE = new THREE.Color(CONNECTION_FROM).lerp(new THREE.Color(CONNECTION_TO), 0.5).getHex();
 const AXIS_COLORS = [0xd03b3b, 0x2fa84f, 0x2f6fd0]; // RViz convention: x red, y green, z blue
 
 // ---- shared unit geometry (all built along +Z) -------------------------------
@@ -18,6 +26,8 @@ const shaft = new THREE.CylinderGeometry(1, 1, 1, 12).rotateX(Math.PI / 2).trans
 const cone = new THREE.ConeGeometry(1, 1, 18).rotateX(Math.PI / 2).translate(0, 0, 0.5);
 const sphere = new THREE.SphereGeometry(1, 20, 14);
 const cube = new THREE.BoxGeometry(1, 1, 1);
+const line = new LineGeometry().setPositions([0, 0, 0, 0, 0, 1])
+  .setColors([CONNECTION_FROM, CONNECTION_TO].flatMap((c) => new THREE.Color(c).toArray()));
 const SHARED = new Set([shaft, cone, sphere, cube]);
 
 const lit = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.05, ...extra });
@@ -97,20 +107,74 @@ export function createJointMarker(joint) {
 }
 
 /**
+ * Line from a frame to a child frame: a dot on each, and a colour that deepens towards the child, as the small
+ * arrowhead points. A light edge keeps it readable over any part. It goes in the parent's frame and is drawn
+ * through the meshes, as frames are usually inside them.
+ * Returns { group, update(to, size) }: `to` is the child's origin in the parent's frame.
+ */
+export function createConnection() {
+  const group = new THREE.Group();
+  const add = (o, renderOrder) => {
+    o.renderOrder = renderOrder; // under the active joint
+    o.frustumCulled = false;
+    o.raycast = () => {};
+    group.add(o);
+    return o;
+  };
+  const onTop = { depthTest: false, transparent: true };
+  const edge = { ...onTop, color: 0xffffff, opacity: 0.9 };
+  const flat = (geometry, look, order) => add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ ...onTop, ...look })), order);
+  const lines = [
+    add(new Line2(line, new LineMaterial({ ...edge, linewidth: 6 })), 8.1),
+    add(new Line2(line, new LineMaterial({ ...onTop, vertexColors: true, linewidth: 3 })), 8.3),
+  ];
+  const dots = [CONNECTION_FROM, CONNECTION_TO].map((color) => [flat(sphere, edge, 8.2), flat(sphere, { color }, 8.4)]);
+  const head = [flat(cone, edge, 8.2), flat(cone, { color: CONNECTION_MIDDLE }, 8.4)];
+  return {
+    group,
+    update(to, size) {
+      const length = to.length();
+      group.scale.setScalar(length > 1e-6 ? 1 : 0); // frames in the same place have no line
+      if (length <= 1e-6) return;
+      alignZ(group, to.toArray());
+      for (const l of lines) l.scale.z = length;
+      const r = Math.min(size * 0.1, length * 0.12);
+      dots.forEach(([outer, inner], i) => {
+        outer.scale.setScalar(r * 1.45);
+        inner.scale.setScalar(r);
+        outer.position.z = inner.position.z = i * length;
+      });
+      const h = Math.min(size * 0.34, length * 0.3);
+      const [outer, inner] = head;
+      inner.scale.set(h * 0.34, h * 0.34, h);
+      outer.scale.set(h * 0.52, h * 0.52, h * 1.4);
+      inner.position.z = (length - h) / 2;
+      outer.position.z = inner.position.z - h * 0.14;
+    },
+  };
+}
+
+/**
  * Position + limit indicator for a movable joint, built in absolute units
  * (prismatic travel is in metres, so this can't simply be scaled).
  *   revolute   -> arc from lower to upper, needle at current angle
  *   continuous -> full ring, needle at current angle
  *   prismatic  -> track from lower to upper, puck at current position
+ * `soft`: the safety controller's limits. What's between them and the hard ones is amber.
  * Returns { group, update(value, outOfLimits) }.
  */
-export function createLimitMarker(joint, size, limits) {
+export function createLimitMarker(joint, size, limits, soft = null) {
   const group = alignZ(new THREE.Group(), joint.axis);
   const tube = size * 0.028;
   const ink = INK;
   const arcMat = new THREE.MeshBasicMaterial({ color: ink, transparent: true, opacity: 0.45, depthWrite: false });
   const faintMat = new THREE.MeshBasicMaterial({ color: ink, transparent: true, opacity: 0.12, depthWrite: false });
   const capMat = lit(ink);
+  const softMat = lit(SOFT_COLOR);
+  // The stretches between the soft and hard limits, and where the soft ones are.
+  const within = (v) => (limits ? Math.min(limits.upper, Math.max(limits.lower, v)) : v);
+  const softEnds = soft ? [within(soft.lower), within(soft.upper)] : [];
+  const softZones = soft && limits ? [[limits.lower, softEnds[0]], [softEnds[1], limits.upper]].filter(([a, b]) => b - a > 1e-6) : [];
   const needleMat = lit(DOT_RED, { emissive: 0x200000 });
 
   let update;
@@ -137,6 +201,18 @@ export function createLimitMarker(joint, size, limits) {
         cap.rotation.z = a;
         group.add(cap);
       }
+    }
+    for (const [a, b] of softZones) {
+      const zone = new THREE.Mesh(new THREE.TorusGeometry(R, tube * 1.25, 8, Math.max(8, Math.ceil((b - a) * 24)), b - a), softMat);
+      zone.rotation.z = a;
+      group.add(zone);
+    }
+    for (const a of softEnds) {
+      const cap = new THREE.Mesh(cube, softMat);
+      cap.scale.set(size * 0.16, tube * 2, tube * 2);
+      cap.position.set(Math.cos(a) * R, Math.sin(a) * R, 0);
+      cap.rotation.z = a;
+      group.add(cap);
     }
     // Zero tick
     const zero = new THREE.Mesh(sphere, capMat);
@@ -176,6 +252,18 @@ export function createLimitMarker(joint, size, limits) {
       const cap = new THREE.Mesh(shaft, capMat);
       cap.scale.set(size * 0.11, size * 0.11, tube * 1.5);
       cap.position.z = z - tube * 0.75;
+      group.add(cap);
+    }
+    for (const [a, b] of softZones) {
+      const zone = new THREE.Mesh(shaft, softMat);
+      zone.scale.set(tube * 1.25, tube * 1.25, b - a);
+      zone.position.z = a;
+      group.add(zone);
+    }
+    for (const z of softEnds) {
+      const cap = new THREE.Mesh(shaft, softMat);
+      cap.scale.set(size * 0.08, size * 0.08, tube * 1.4);
+      cap.position.z = z - tube * 0.7;
       group.add(cap);
     }
     const puck = new THREE.Group();

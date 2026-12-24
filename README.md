@@ -25,6 +25,8 @@ npm run build
 npm test
 ```
 
+`dist-engine/engine.js` is only for apps (see [How it is built](#how-it-is-built)).
+
 `dist/` then has `3dview.js`, `image.js`, the `linked-*.js` they share and `occt/` (the STEP reader, only fetched when needed). Keep them together, and
 serve them over http.
 
@@ -43,6 +45,8 @@ Everything is optional. Mistakes are shown on the view.
 model: arm.urdf
 grid: true
 axes: false              # axes at the origin
+viewAxes: false          # the world's x, y and z in the bottom right corner, turning with the view (drag to move)
+mouse: default           # mouse controls like freecad, onshape, fusion or solidworks
 background: none         # any CSS background
 fadeEdges: true          # the edges fade into the page
 view: iso                # front, back, left, right, top, bottom
@@ -51,7 +55,7 @@ view: iso                # front, back, left, right, top, bottom
 perspective: true        # false: no perspective, so with view: top it's a plan from straight above
 joints: {elbow: 45}      # degrees, or metres for sliding joints
 drag: true               # joints can be dragged
-show: [joints, frames]   # for robots: joints, limits, frames, names, collision
+show: [joints, frames]   # for robots: joints, limits, frames, names, collision, connections (lines between frames)
 inspect: false           # true: shows part names, coordinates and camera views to copy into this file
 
 parts:
@@ -135,6 +139,11 @@ Coordinates are pixels, or an SVG's viewBox units, from the top left.
 ## How it is built
 
 - `src/viewer/`, `src/urdf/`: the 3D engine, from the live viewer and urdf-editor
+- `src/engine.js`: that engine for apps with their own page, built to `dist-engine/engine.js`. The urdf-editor is made with it
+- `src/viewer/collisions.js`: where a robot's parts overlap, with [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh)
+- `src/viewer/measure.js` and `features.js`: distances between faces, edges, corners and round holes
+- `src/viewer/masses.js`: what parts weigh, and whether that fits their size; `section.js`: a cut through the robot
+  and [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg). Only apps use it so far
 - `src/config.js`: reads and checks the YAML
 - `src/scene.js`: models, parts, shapes, labels
 - `src/index.js`: the `<dot-3dview>` element

@@ -45,7 +45,7 @@ dot-3dview .label3d--joint span { color: var(--dot-red); transform: translateY(1
 
 /* A picture is as tall as it needs to be, up to what fits under a slide's heading. */
 dot-image { aspect-ratio: var(--ratio, 4 / 3); max-height: calc(var(--slide-height, 100vh) * 0.7); user-select: none; }
-dot-image > .dot-image-surface { position: absolute; inset: 0; }
+dot-image > .dot-image-surface { position: absolute; inset: 0; touch-action: pan-x pan-y; } /* pinching zooms the picture, not the page */
 dot-image[data-prevent-swipe] > .dot-image-surface { touch-action: none; cursor: grab; }
 dot-image > .dot-image-labels { position: absolute; inset: 0; pointer-events: none; }
 dot-image .label3d { position: absolute; transform: translate(-50%, -100%); }

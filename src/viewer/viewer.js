@@ -145,9 +145,11 @@ export class Viewer {
     const el = this.renderer.domElement;
     // Capture phase on the container runs before OrbitControls' own listener on the canvas,
     // so starting a joint drag can switch orbiting off for this gesture.
-    container.addEventListener('pointerdown', (e) => this.handleDown(e), true);
+    this.listening = new AbortController(); // the container outlives this
+    const { signal } = this.listening;
+    container.addEventListener('pointerdown', (e) => this.handleDown(e), { capture: true, signal });
     // Same trick for the wheel: over a joint it turns the joint instead of zooming.
-    container.addEventListener('wheel', (e) => this.handleWheel(e), { capture: true, passive: false });
+    container.addEventListener('wheel', (e) => this.handleWheel(e), { capture: true, passive: false, signal });
     this.wheel = null; // { robot, joint, timer } while scrolling a joint
     el.addEventListener('pointermove', (e) => this.handleMove(e));
     el.addEventListener('pointerup', (e) => this.handleUp(e));
@@ -180,7 +182,7 @@ export class Viewer {
     this.updateCursor();
   }
 
-  /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end() }, or null. */
+  /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end(), click(x, y, pick) => was it for this? }, or null. */
   setHandle(handle) {
     if (this.holding) this.letGo();
     this.handle = handle;
@@ -695,7 +697,10 @@ export class Viewer {
     }
     if (down && down.button === 0 && !down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
       if (this.tool) this.tool.click(e.clientX, e.clientY);
-      else this.onClick(this.pick(e.clientX, e.clientY));
+      else {
+        const pick = this.pick(e.clientX, e.clientY);
+        if (!this.handle?.click(e.clientX, e.clientY, pick)) this.onClick(pick);
+      }
     }
   }
 
@@ -817,6 +822,7 @@ export class Viewer {
   /** Stop drawing and give the WebGL context back (browsers only allow about 16 at once). */
   dispose() {
     this.renderer.setAnimationLoop(null);
+    this.listening.abort();
     this.viewAxes?.dispose();
     this.resizeObserver.disconnect();
     clearTimeout(this.wheel?.timer);
@@ -856,7 +862,7 @@ function pickOf(obj) {
   return null;
 }
 
-function isShown(obj) {
+export function isShown(obj) {
   for (let o = obj; o; o = o.parent) if (!o.visible) return false;
   return true;
 }

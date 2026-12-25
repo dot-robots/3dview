@@ -28,6 +28,9 @@ test('mistakes are named', () => {
   bad('gird: true', /unknown setting "gird"/);
   bad('view: frnt', /unknown view "frnt"/);
   bad('view: {zoom: 0}', /zoom/);
+  bad('perspective: off', /perspective must be true or false/);
+  bad('parts: {a: {hover: {fade: no}}}', /parts\.a\.hover\.fade must be true or false/);
+  bad('objects: {a: {type: point, onTop: yes}}', /objects\.a\.onTop must be true or false/);
   bad('mouse: solidwork', /mouse: unknown "solidwork"/);
   bad('parts: {a: {hover: {colour: red}}}', /parts\.a\.hover: unknown setting "colour"/);
   bad('objects: {a: {type: cube}}', /type must be/);

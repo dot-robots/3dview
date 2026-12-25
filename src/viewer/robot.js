@@ -79,6 +79,12 @@ function partOf(o) {
   return o?.userData.pick.name;
 }
 
+/** Part of the model itself: not a joint marker, frame or collision shape. */
+export function isVisualMesh(o) {
+  for (let p = o; p; p = p.parent) if (p.userData.pick) return p.userData.pick.kind === 'link' && !p.userData.pick.collision;
+  return false;
+}
+
 function makeLabel(text, kind) {
   const el = document.createElement('div');
   el.className = `label3d label3d--${kind}`;
@@ -654,7 +660,7 @@ export class RobotView {
 
   applyOpacity(root) {
     root.traverse((o) => {
-      if (!o.isMesh || !this.isVisualMesh(o)) return;
+      if (!o.isMesh || !isVisualMesh(o)) return;
       const op = this.display.opacity * (this.clashing?.has(partOf(o)) ? 0.3 : 1);
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
@@ -668,13 +674,6 @@ export class RobotView {
       }
       o.castShadow = op > 0.35;
     });
-  }
-
-  isVisualMesh(o) {
-    for (let p = o; p; p = p.parent) {
-      if (p.userData.pick) return p.userData.pick.kind === 'link' && !p.userData.pick.collision;
-    }
-    return false;
   }
 
   // ---- hover highlight ---------------------------------------------------------------

@@ -307,7 +307,7 @@ export class CollisionCheck {
 
   /**
    * Where a joint would have to stop for two colliding links to stay apart, the other joints as they are now:
-   * `upper` if it's clear below that, `lower` if it's clear above that; null where it isn't within its limits.
+   * `upper` if it's clear below that, `lower` if it's clear above that; null where it isn't, all the way to the joint's own limit.
    */
   limitsFor({ a, b }, joint) {
     const { view } = this;
@@ -322,20 +322,23 @@ export class CollisionCheck {
     const search = (end) => {
       const steps = 120;
       let hit = now;
+      let found = null;
       for (let i = 1; i <= steps; i++) {
         let free = now + ((end - now) * i) / steps;
         if (collides(free)) {
+          if (found !== null) return null; // clear for a while, but not to the end
           hit = free;
           continue;
         }
+        if (found !== null) continue;
         for (let n = 0; n < 14; n++) {
           const middle = (hit + free) / 2;
           if (collides(middle)) hit = middle;
           else free = middle;
         }
-        return free;
+        found = free;
       }
-      return null;
+      return found;
     };
     const found = {
       upper: now > limits.lower ? search(limits.lower) : null,

@@ -73,16 +73,6 @@ export class MeshLibrary {
     for (const [key, entry] of this.cache) if (entry.state !== 'ok' || key.startsWith('file:')) this.cache.delete(key);
   }
 
-  clearFiles() {
-    for (const url of this.blobUrls.values()) URL.revokeObjectURL(url);
-    this.blobUrls.clear();
-    this.files = [];
-    this.urdfPath = '';
-    this.packages.clear();
-    for (const key of [...this.cache.keys()]) if (key.startsWith('file:')) this.cache.delete(key);
-    this.textures?.clear();
-  }
-
   blobUrlFor(rec) {
     let url = this.blobUrls.get(rec.lower);
     if (!url) {
@@ -262,30 +252,46 @@ async function loadCad(url, format) {
     const group = new THREE.Group();
     group.name = node.name;
     for (const i of node.meshes) {
-      const m = cad.meshes[i];
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
-      geometry.setIndex(m.index.array);
-      if (m.attributes.normal) geometry.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
-      else geometry.computeVertexNormals();
-      const material = (rgb) => {
-        const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05, color: 0xc7c7c7 });
-        if (rgb) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
-        return mat;
-      };
-      // Faces can have colours of their own.
-      const faces = m.brep_faces || [];
-      let materials = material(m.color);
-      if (faces.some((f) => f.color)) {
-        materials = faces.map((f) => material(f.color || m.color));
-        faces.forEach((f, k) => geometry.addGroup(f.first * 3, (f.last - f.first + 1) * 3, k));
-      }
-      const mesh = new THREE.Mesh(geometry, materials);
-      mesh.name = m.name;
-      group.add(mesh);
+      group.add(cadMesh(cad.meshes[i]));
     }
     for (const child of node.children) group.add(build(child));
     return group;
   };
   return build(cad.root);
+}
+
+/** One mesh as occt-import-js gives it. */
+export function cadMesh(m) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
+  geometry.setIndex(m.index.array);
+  if (m.attributes.normal) geometry.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
+  else geometry.computeVertexNormals();
+  const material = (rgb) => {
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05, color: 0xc7c7c7 });
+    if (rgb) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
+    return mat;
+  };
+  let materials = material(m.color);
+  const faces = m.brep_faces || [];
+  if (faces.some((f) => f.color)) {
+    // Faces can have colours of their own. Those with the same one are put together, as each group is drawn separately.
+    const byColor = new Map();
+    for (const f of faces) {
+      const key = String(f.color || m.color);
+      if (!byColor.has(key)) byColor.set(key, []);
+      byColor.get(key).push(f);
+    }
+    const index = [];
+    materials = [...byColor.values()].map((same, k) => {
+      const start = index.length;
+      for (const f of same) for (let i = f.first * 3; i < (f.last + 1) * 3; i++) index.push(m.index.array[i]);
+      geometry.addGroup(start, index.length - start, k);
+      return material(same[0].color || m.color);
+    });
+    geometry.setIndex(index);
+  }
+  const mesh = new THREE.Mesh(geometry, materials);
+  mesh.name = m.name;
+  return mesh;
 }

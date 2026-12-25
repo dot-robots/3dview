@@ -224,7 +224,7 @@ export class Align extends Picker {
   }
 
   get size() {
-    return this.view.visualBounds().getSize(new THREE.Vector3()).length() || 1;
+    return this.view.roughBounds().getSize(new THREE.Vector3()).length() || 1;
   }
 
   /** Move the joints so all of these are met. @returns 'ok', 'fixed' (no joint between them), 'limits' (only past them) or 'no' */

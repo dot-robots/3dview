@@ -5,8 +5,6 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 
 // Brand palette (docs/assets/branding/color_palette.svg)
 export const DOT_RED = 0xc73737;
-export const DOT_BLACK = 0x000000;
-export const DOT_GRAY = 0xe6e6e6;
 
 // "Ink" for dark marker parts (arcs, caps, prismatic axes); light in dark mode.
 let INK = 0x000000;

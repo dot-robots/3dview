@@ -2,24 +2,29 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { volumeOf } from './masses.js';
+import { isShown } from './viewer.js';
 
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+
+/** Which way a cut faces: 'x', 'y', 'z' or any [x, y, z]. */
+const normalOf = (axis) => AXES[axis] ?? new THREE.Vector3(...axis);
 
 const COLOR = 0x2f6fd0;
 const SNAP = 10; // px
 
-function shown(o) {
-  for (; o; o = o.parent) if (!o.visible) return false;
-  return true;
+/** How far a box goes from its middle in a direction. */
+function reachOf(box, direction) {
+  const half = box.getSize(new THREE.Vector3()).divideScalar(2);
+  return Math.abs(direction.x) * half.x + Math.abs(direction.y) * half.y + Math.abs(direction.z) * half.z;
 }
 
 /**
- * onDrag(at): the plane was dragged to there. It snaps to where the links' frames are, and to the world's origin.
+ * Clicking a face puts the plane on it, and the plane can be dragged. onChange({ axis, at, flip }): it was. It snaps to where the links' frames are, and to the world's origin.
  * format(metres) writes a length on its label.
  */
 export class SectionView {
-  constructor(viewer, { onDrag = () => {}, format = (v) => `${(v * 1000).toFixed(1)} mm` } = {}) {
-    Object.assign(this, { viewer, onDrag, format });
+  constructor(viewer, { onChange = () => {}, format = (v) => `${(v * 1000).toFixed(1)} mm` } = {}) {
+    Object.assign(this, { viewer, onChange, format });
     this.plane = new THREE.Plane();
     this.on = false;
     this.parts = []; // { mesh, back, front, cap }
@@ -43,17 +48,18 @@ export class SectionView {
     viewer.scene.add(this.sheet, this.label);
   }
 
-  /** axis: 'x'|'y'|'z'; at: metres along it; flip: leave out the lower side instead. null: no cut. */
+  /** axis: 'x', 'y', 'z' or a unit vector [x, y, z]; at: metres along it; flip: leave out the lower side instead. null: no cut. */
   set(cut) {
     const was = this.on;
     this.on = !!cut;
     this.at = cut && { ...cut };
+    this.normal = cut && normalOf(cut.axis);
     this.sheet.visible = this.on;
     if (this.on !== was) this.viewer.setHandle(cut ? this : null);
     this.viewer.cut = cut ? this.plane : null; // what's cut off can't be clicked
     if (cut) {
-      const { axis, at, flip } = cut;
-      this.plane.normal.copy(AXES[axis]).multiplyScalar(flip ? 1 : -1);
+      const { at, flip } = cut;
+      this.plane.normal.copy(this.normal).multiplyScalar(flip ? 1 : -1);
       this.plane.constant = flip ? -at : at;
     }
     if (this.on !== was) this.refresh();
@@ -68,8 +74,46 @@ export class SectionView {
     const [hit] = this.viewer.raycaster.intersectObject(this.sheet, false);
     const over = !!hit && !(pick && pick.distance < hit.distance - this.viewer.metresPerPixel(hit.point));
     this.sheet.material.opacity = over ? 0.18 : 0.08;
-    this.grabbed = over ? { point: hit.point, toward: Math.sign(ray.direction.dot(AXES[this.at.axis])) || 1 } : null;
+    this.grabbed = over ? { point: hit.point, toward: Math.sign(ray.direction.dot(this.normal)) || 1 } : null;
     return over;
+  }
+
+  /** Put the plane on the face that was clicked. @returns false if this click isn't about that */
+  click(x, y, pick) {
+    if (pick?.kind !== 'link' || pick.faceIndex === undefined) return false;
+    this.viewer.setRay(x, y);
+    const { ray } = this.viewer.raycaster;
+    const cutAt = ray.intersectPlane(this.plane, new THREE.Vector3());
+    if (cutAt && cutAt.distanceTo(ray.origin) < pick.distance && this.isFilled(cutAt, ray)) return true; // the cut itself: it's there already
+    const { index, attributes: { position } } = pick.object.geometry;
+    const [a, b, c] = [0, 1, 2].map((i) => {
+      const at = pick.faceIndex * 3 + i;
+      return new THREE.Vector3().fromBufferAttribute(position, index ? index.getX(at) : at).applyMatrix4(pick.object.matrixWorld);
+    });
+    const normal = b.sub(a).cross(c.sub(a)).normalize();
+    if (!normal.lengthSq()) return true;
+    if (normal.dot(ray.direction) > 0) normal.negate(); // towards the camera, so dragging it in cuts into the part
+    const along = Object.keys(AXES).find((k) => Math.abs(normal[k]) > 1 - 1e-6);
+    const axis = along || normal.toArray();
+    this.set({ axis, at: normalOf(axis).dot(pick.point), flip: !!along && normal[along] < 0 });
+    this.onChange(this.at);
+    return true;
+  }
+
+  /** Is this point of the plane inside a part, so on a filled cut? */
+  isFilled(point, ray) {
+    const far = point.distanceTo(ray.origin);
+    const hits = (from, direction, mesh) => {
+      const caster = new THREE.Raycaster(from, direction, 0, far);
+      return caster.intersectObject(mesh, false).length;
+    };
+    const back = ray.direction.clone().negate();
+    return this.parts.some(({ mesh }) => {
+      if (!isShown(mesh)) return false;
+      const entered = hits(ray.origin, ray.direction, mesh);
+      // Rays only meet the side that's drawn, so going back counts the ways out.
+      return [mesh.material].flat()[0].side === THREE.DoubleSide ? entered % 2 === 1 : entered > hits(point, back, mesh);
+    });
   }
 
   start(x, y) {
@@ -77,34 +121,35 @@ export class SectionView {
   }
 
   move(x, y) {
-    const { viewer, grabbed } = this;
+    const { viewer, grabbed, normal } = this;
     const { axis } = this.at;
     viewer.setRay(x, y);
     const { ray } = viewer.raycaster;
-    const n = ray.direction.clone().addScaledVector(AXES[axis], -ray.direction.dot(AXES[axis]));
+    const n = ray.direction.clone().addScaledVector(normal, -ray.direction.dot(normal));
+    const straight = Math.abs(viewer.camera.getWorldDirection(new THREE.Vector3()).dot(normal)) > 0.96; // within 16°: too little to go by on the screen
     const scale = viewer.metresPerPixel(grabbed.point);
     let by;
-    if (n.lengthSq() > 0.05) {
+    if (!straight && n.lengthSq() > 1e-4) {
       const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), grabbed.point), new THREE.Vector3());
       if (!hit) return;
-      by = hit[axis] - grabbed.point[axis];
+      by = hit.sub(grabbed.point).dot(normal);
     } else by = (grabbed.y - y) * scale * grabbed.toward; // looking straight at it: up pushes it away
     const [lo, hi] = this.range(axis);
     let at = Math.min(hi, Math.max(lo, grabbed.at + by));
 
     let frame = null;
     for (const f of this.frames()) {
-      const off = Math.abs(f.point[axis] - at);
+      const off = Math.abs(f.point.dot(normal) - at);
       if (off < SNAP * scale && off < (frame?.off ?? Infinity)) frame = { ...f, off };
     }
-    if (frame) at = frame.point[axis];
+    if (frame) at = frame.point.dot(normal);
     this.label.visible = true;
     this.label.position.copy(frame ? frame.point : grabbed.point);
-    this.label.position[axis] = at;
-    this.label.element.firstChild.textContent = `${axis.toUpperCase()} ${this.format(at)}${frame ? ` · ${frame.name}` : ''}`;
+    this.label.position.addScaledVector(normal, at - this.label.position.dot(normal));
+    this.label.element.firstChild.textContent = `${AXES[axis] ? `${axis.toUpperCase()} ` : ''}${this.format(at)}${frame ? ` · ${frame.name}` : ''}`;
     this.label.element.classList.toggle('is-snapped', !!frame);
     this.set({ ...this.at, at });
-    this.onDrag(at);
+    this.onChange(this.at);
   }
 
   end() {
@@ -116,14 +161,25 @@ export class SectionView {
     return [...links, { name: 'world', point: new THREE.Vector3() }];
   }
 
+  /** Around what's shown. Every point of it counts, so it's only worked out again when something moved. */
+  bounds() {
+    const pose = this.viewer.robots.map((r) => [r.root.id, ...(r.values?.values() ?? []), ...r.root.matrixWorld.elements]).join();
+    if (pose !== this.pose) Object.assign(this, { pose, box: this.viewer.sceneBounds() });
+    return this.box;
+  }
+
   /** From where to where the robot is along an axis. */
   range(axis) {
-    const box = this.viewer.sceneBounds();
-    return box.isEmpty() ? [-0.5, 0.5] : [box.min[axis], box.max[axis]];
+    const box = this.bounds();
+    if (box.isEmpty()) return [-0.5, 0.5];
+    const normal = normalOf(axis);
+    const [middle, half] = [box.getCenter(new THREE.Vector3()).dot(normal), reachOf(box, normal)];
+    return [middle - half, middle + half];
   }
 
   /** Again for the meshes there are now: call it when they've loaded. */
   refresh() {
+    this.pose = null;
     for (const { mesh, back, front, cap } of this.parts) {
       for (const m of [mesh.material].flat()) m.clippingPlanes = null;
       for (const o of [back, front, cap]) o.material.dispose();
@@ -178,20 +234,21 @@ export class SectionView {
     if (this.view !== this.viewer.robot || this.parts.some(({ mesh }) => [mesh.material].flat()[0].clippingPlanes?.[0] !== this.plane)) this.refresh();
     if (!this.view) return;
     this.view.root.updateWorldMatrix(true, true);
-    const box = this.viewer.sceneBounds();
+    const box = this.bounds();
     if (box.isEmpty()) return;
     const center = this.plane.projectPoint(box.getCenter(new THREE.Vector3()), new THREE.Vector3());
     const turn = new THREE.Quaternion().setFromUnitVectors(AXES.z, this.plane.normal);
     const extent = box.getSize(new THREE.Vector3());
     const size = extent.length() * 2;
     const margin = extent.length() * 0.12;
-    const { axis } = this.at;
-    const [u, v] = { x: 'yz', y: 'zx', z: 'xy' }[axis];
+    // Level with the ground if it can be.
+    const u = new THREE.Vector3().crossVectors(Math.abs(this.normal.z) > 0.999 ? AXES.y : AXES.z, this.normal).normalize();
+    const v = new THREE.Vector3().crossVectors(this.normal, u);
     this.sheet.position.copy(center);
-    this.sheet.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(AXES[u], AXES[v], AXES[axis]));
-    this.sheet.scale.set(extent[u] + margin * 2, extent[v] + margin * 2, 1);
+    this.sheet.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, this.normal));
+    this.sheet.scale.set((reachOf(box, u) + margin) * 2, (reachOf(box, v) + margin) * 2, 1);
     for (const { mesh, back, front, cap } of this.parts) {
-      back.visible = front.visible = cap.visible = shown(mesh);
+      back.visible = front.visible = cap.visible = isShown(mesh);
       if (!cap.visible) continue;
       for (const o of [back, front]) {
         o.matrix.copy(mesh.matrixWorld);

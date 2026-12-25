@@ -3,6 +3,7 @@ import { Viewer } from './viewer/viewer.js';
 import { Scene } from './scene.js';
 import { parseConfig } from './config.js';
 import { LinkedView } from './linked.js';
+import { setMarkerInk } from './viewer/markers.js';
 
 const round = (v) => `[${v.toArray().map((n) => Number(n.toPrecision(4))).join(', ')}]`;
 const printing = () => document.documentElement.matches('.reveal-print, .print-pdf');
@@ -34,19 +35,28 @@ class Dot3DView extends LinkedView {
     if (this.viewer) this.fitPage();
   }
 
+  /** Draw every frame for a second: long enough for a turn to come to rest. */
+  wake = () => { this.awake = performance.now() + 1000; };
+
   /** Follow the page's light or dark theme and its scale. */
   fitPage() {
     if (!this.viewer.renderer) return;
     // Light text means a dark page, whatever the theme is called.
     const [r, g, b] = (getComputedStyle(this).color.match(/[\d.]+/g) || [0, 0, 0]).map(Number);
     const dark = r * 0.3 + g * 0.6 + b * 0.1 > 140;
+    setMarkerInk(dark);
     if (dark !== this.viewer.dark) {
       this.toggleAttribute('data-dark', dark);
       this.viewer.setTheme(dark);
+      for (const v of this.scene?.views ?? []) v.rebuildMarkers?.();
+      this.wake();
     }
     // Slides are scaled with CSS, so draw at the size they really are.
     const ratio = Math.min((devicePixelRatio * this.getBoundingClientRect().width) / this.clientWidth, 3);
-    if (Math.abs(ratio - this.viewer.renderer.getPixelRatio()) > 0.01) this.viewer.renderer.setPixelRatio(ratio);
+    if (Math.abs(ratio - this.viewer.renderer.getPixelRatio()) > 0.01) {
+      this.viewer.renderer.setPixelRatio(ratio);
+      this.wake();
+    }
   }
 
   mount() {
@@ -55,10 +65,7 @@ class Dot3DView extends LinkedView {
       this.viewer = new Viewer(this, {
         onHover: (pick) => this.hoverModel(pick),
         onClick: (pick) => this.clickModel(pick),
-        onDragJoint: (robot, name, value) => {
-          this.scene.jointTargets.delete(name);
-          robot.setValue(name, value);
-        },
+        onDragJoint: (robot, name, value) => this.scene.dragJoint(robot, name, value),
         onFrame: () => this.scene?.stepJoints(0.15),
       });
     } catch (err) {
@@ -67,6 +74,20 @@ class Dot3DView extends LinkedView {
       this.ready = Promise.resolve();
       return;
     }
+    // Drawing takes a weak computer a lot of work, so when nothing goes on it's only done a few times a second.
+    const { viewer } = this;
+    const canvas = viewer.renderer.domElement;
+    let last = 0;
+    let size = '';
+    viewer.renderer.setAnimationLoop(() => {
+      const now = performance.now();
+      const resized = size !== (size = `${canvas.width} ${canvas.height}`); // which empties it
+      if (!resized && now > this.awake && !viewer.cameraTween && !this.scene?.jointTargets.size && now - last < 250) return;
+      last = now;
+      viewer.render();
+    });
+    this.wake();
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown']) this.addEventListener(type, this.wake, { capture: true, passive: true });
     this.viewer.renderer.domElement.addEventListener('dblclick', () => this.scene?.show(this.scene.config.view));
     this.ready = this.load(this.viewer);
   }
@@ -88,6 +109,7 @@ class Dot3DView extends LinkedView {
       await scene.load();
       if (viewer.disposed) return;
       this.scene = scene;
+      this.wake();
       this.relink();
     } catch (err) {
       if (!viewer.disposed) this.fail([`${src || 'dot-3dview needs a src'}: ${err.message}`]);
@@ -109,6 +131,7 @@ class Dot3DView extends LinkedView {
   restoreView({ position, target }) { this.viewer.flyTo(position, target, true); }
 
   apply() {
+    this.wake();
     super.apply();
     if (this.scene?.config.inspect && !this.note.textContent) this.note.textContent = 'inspect: point at the model, click to keep the values';
   }

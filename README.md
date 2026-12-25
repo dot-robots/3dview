@@ -10,7 +10,7 @@ show, and words in the text can be linked to parts of the model.
 <dot-3dview src="arm.yaml"></dot-3dview>
 ```
 
-In Markdown slides a linked word is `[the gripper](3d:gripper)`. The `learning` repo's slides already load
+In Markdown slides a linked word is `[the gripper](3d:gripper)`. The [slides](https://github.com/dot-robots/slides) tool already loads
 3dview; its **3D view** deck is a working example.
 
 - Point at a word and its part lights up; point at a part and its word does
@@ -39,7 +39,7 @@ For others, set `up: y`. Coordinates are in the file's own units: metres for URD
 
 ## The YAML file
 
-Everything is optional. Mistakes are shown on the view.
+Everything is optional. Switches are `true` or `false`. Mistakes are shown on the view.
 
 ```yaml
 model: arm.urdf
@@ -53,7 +53,7 @@ view: iso                # front, back, left, right, top, bottom
                          # {from: [x, y, z], to: [x, y, z]}: camera position, and what it looks at
                          # {from: top, fit: gripper, zoom: 1.5}: a side, a part to fill the view with
 perspective: true        # false: no perspective, so with view: top it's a plan from straight above
-joints: {elbow: 45}      # degrees, or metres for sliding joints
+joints: {elbow: 45}      # degrees, or metres for sliding joints; for every robot that has it
 drag: true               # joints can be dragged
 show: [joints, frames]   # for robots: joints, limits, frames, names, collision, connections (lines between frames)
 inspect: false           # true: shows part names, coordinates and camera views to copy into this file
@@ -141,9 +141,9 @@ Coordinates are pixels, or an SVG's viewBox units, from the top left.
 - `src/viewer/`, `src/urdf/`: the 3D engine, from the live viewer and urdf-editor
 - `src/engine.js`: that engine for apps with their own page, built to `dist-engine/engine.js`. The urdf-editor is made with it
 - `src/viewer/collisions.js`: where a robot's parts overlap, with [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh)
+  and [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg). Only apps use it so far
 - `src/viewer/measure.js` and `features.js`: distances between faces, edges, corners and round holes
 - `src/viewer/masses.js`: what parts weigh, and whether that fits their size; `section.js`: a cut through the robot
-  and [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg). Only apps use it so far
 - `src/config.js`: reads and checks the YAML
 - `src/scene.js`: models, parts, shapes, labels
 - `src/index.js`: the `<dot-3dview>` element

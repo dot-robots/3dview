@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 const SIZE = 88; // px
 const REACH = 30;
-const MARGIN = 12;
+const MARGIN = 4;
 const AXES = [['X', '#d63333', [1, 0, 0]], ['Y', '#238a40', [0, 1, 0]], ['Z', '#2f6fd0', [0, 0, 1]]].map(([name, color, to]) => ({ name, color, to: new THREE.Vector3(...to) }));
 const clamp = (v) => Math.min(1, Math.max(0, v));
 
@@ -27,12 +27,11 @@ export class ViewAxes {
     const place = (next) => {
       at = next.map(clamp);
       el.style.left = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN * 2}px) * ${at[0]})`;
-      el.style.top = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN}px - var(--view-axes-bottom, ${MARGIN}px)) * ${at[1]})`;
+      el.style.top = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN * 2}px) * ${at[1]})`;
     };
     place(at);
     const moveBy = (dx, dy, from = at) => {
-      const bottom = parseFloat(getComputedStyle(el).getPropertyValue('--view-axes-bottom')) || MARGIN;
-      place([from[0] + dx / Math.max(1, container.clientWidth - SIZE - MARGIN * 2), from[1] + dy / Math.max(1, container.clientHeight - SIZE - MARGIN - bottom)]);
+      place([from[0] + dx / Math.max(1, container.clientWidth - SIZE - MARGIN * 2), from[1] + dy / Math.max(1, container.clientHeight - SIZE - MARGIN * 2)]);
     };
     let grab = null;
     el.addEventListener('pointerdown', (e) => {

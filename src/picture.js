@@ -11,6 +11,20 @@ const make = (tag, attrs = {}) => {
 };
 let masks = 0;
 
+/** Take out whatever could run code: the SVG goes into the page itself, where that would act as whoever is signed in. */
+function disarm(svg) {
+  for (const el of [svg, ...svg.querySelectorAll('*')]) {
+    if (/^(script|iframe|frame|object|embed)$/i.test(el.localName)) {
+      el.remove();
+      continue;
+    }
+    for (const { name, value } of [...el.attributes]) {
+      const code = /^on/i.test(name) || (name === 'attributeName' && /^on/i.test(value.trim()));
+      if (code || /javascript:/i.test(value.replace(/[\0-\x20]/g, ''))) el.removeAttribute(name);
+    }
+  }
+}
+
 export class Picture {
   constructor(host, config) {
     this.host = host;
@@ -41,6 +55,25 @@ export class Picture {
     this.host.style.setProperty('--ratio', this.full[2] / this.full[3]);
     this.setBox(this.full);
     for (const [id, def] of this.config.parts) this.addPart(id, def);
+    for (const { hover, click } of this.config.parts.values()) {
+      for (const { view } of new Set([hover, click])) if (view?.fit && !this.parts.has(view.fit)) this.find(view.fit, [view.fit]);
+    }
+  }
+
+  /** What's drawn under these names. Says so if there's nothing. */
+  find(id, match) {
+    if (!this.named) {
+      this.errors.push(`"${id}" needs a box, circle or outline, as only SVG files have named parts`);
+      return [];
+    }
+    const found = this.named.filter((n) => match.some((p) => n.names.some((name) => matches(p, name)))).map((n) => n.el);
+    if (!found.length) {
+      // Inkscape gives everything a name like path123: list the ones people chose first.
+      const names = [...new Set(this.named.map((n) => n.names.at(-1)))];
+      names.sort((a, b) => /\d{2,}$/.test(a) - /\d{2,}$/.test(b));
+      this.errors.push(`No part called "${match.join(', ')}". This picture has: ${names.slice(0, 40).join(', ')}${names.length > 40 ? '…' : ''}`);
+    }
+    return found;
   }
 
   readSVG(text, url) {
@@ -49,7 +82,7 @@ export class Picture {
     if (svg.localName !== 'svg' || doc.querySelector('parsererror')) throw new Error(`${this.config.image} is not a readable SVG`);
     const box = (svg.getAttribute('viewBox') || `0 0 ${parseFloat(svg.getAttribute('width'))} ${parseFloat(svg.getAttribute('height'))}`).trim().split(/[\s,]+/).map(Number);
     if (box.length !== 4 || !box.every(Number.isFinite) || !(box[2] > 0 && box[3] > 0)) throw new Error(`${this.config.image} needs a viewBox`);
-    for (const el of svg.querySelectorAll('script')) el.remove();
+    disarm(svg);
     // Pictures it links to are next to the SVG, not next to the page.
     for (const el of svg.querySelectorAll('image')) {
       const href = el.getAttribute('href') ?? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -86,18 +119,9 @@ export class Picture {
       part.shape.setAttribute('vector-effect', 'non-scaling-stroke');
       part.shape.style.pointerEvents = 'all';
       this.shapes.append(part.shape);
-    } else if (!this.named) {
-      this.errors.push(`"${id}" needs a box, circle or outline, as only SVG files have named parts`);
-      return null;
     } else {
-      part.elements = this.named.filter((n) => match.some((p) => n.names.some((name) => matches(p, name)))).map((n) => n.el);
-      if (!part.elements.length) {
-        // Inkscape gives everything a name like path123: list the ones people chose first.
-        const names = [...new Set(this.named.map((n) => n.names.at(-1)))];
-        names.sort((a, b) => /\d{2,}$/.test(a) - /\d{2,}$/.test(b));
-        this.errors.push(`No part called "${match.join(', ')}". This picture has: ${names.slice(0, 40).join(', ')}${names.length > 40 ? '…' : ''}`);
-        return null;
-      }
+      part.elements = this.find(id, match);
+      if (!part.elements.length) return null;
       for (const el of part.elements) el.dotStyle ??= el.getAttribute('style') || '';
     }
     part.label = this.labels.appendChild(document.createElement('div'));

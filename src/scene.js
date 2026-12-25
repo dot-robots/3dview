@@ -7,7 +7,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { parseURDF } from './urdf/parser.js';
 import { MeshLibrary } from './viewer/meshes.js';
 import { DOT_RED } from './viewer/markers.js';
-import { DEFAULT_DISPLAY, RobotView } from './viewer/robot.js';
+import { DEFAULT_DISPLAY, RobotView, isVisualMesh } from './viewer/robot.js';
 import { VIEWS, defaultPart, matches } from './config.js';
 
 const DEG = Math.PI / 180;
@@ -20,7 +20,9 @@ function library(baseUrl = '') {
     lib.baseUrl = baseUrl || null;
     libraries.set(baseUrl, lib);
   }
-  return libraries.get(baseUrl);
+  const lib = libraries.get(baseUrl);
+  for (const [key, entry] of lib.cache) if (entry.state === 'error') lib.cache.delete(key); // it may work this time
+  return lib;
 }
 
 /** Anything that isn't a robot, with what Viewer expects of a RobotView. */
@@ -79,6 +81,7 @@ export class Scene {
 
     for (const [id, def] of config.parts) this.addPart(id, def);
     this.addObjects();
+    this.checkNames();
     viewer.setRobots(this.views);
     viewer.setGrid(config.grid);
     viewer.setWorldFrame({ visible: config.axes });
@@ -110,6 +113,7 @@ export class Scene {
       // Links are coloured here, by part, rather than by RobotView's own hover colour.
       const highlight = view.highlight.bind(view);
       view.highlight = (pick) => highlight(pick?.kind === 'link' ? null : pick);
+      view.applyOpacity = () => {}; // see-through parts are done here too (paint), and it would undo them
     } else {
       const entry = library().get(url);
       await entry.promise;
@@ -140,24 +144,38 @@ export class Scene {
 
   /** A part from the YAML file, or for a link in the text, straight from a name in the model. */
   addPart(id, def = null) {
-    const { match } = def || { match: [id] };
-    const hits = this.views.flatMap((v) => v.nodes || []).filter((n) => match.some((p) => matches(p, n.name) || (n.alias && matches(p, n.alias))));
-    if (!hits.length) {
-      if (this.views.length) {
-        const names = [...new Set(this.views.flatMap((v) => v.nodes || []).map((n) => n.name).filter(Boolean))];
-        this.errors.push(`No part called "${match.join(', ')}". This model has: ${names.slice(0, 40).join(', ')}${names.length > 40 ? '…' : ''}`);
-      }
-      return null;
-    }
+    const hits = this.find(def?.match ?? [id]);
+    if (!hits.length) return null;
     const meshes = new Set();
-    for (const h of hits) h.meshes.traverse((o) => o.isMesh && this.isModelMesh(o) && meshes.add(o));
+    for (const h of hits) h.meshes.traverse((o) => o.isMesh && isVisualMesh(o) && meshes.add(o));
     return this.register(id, def || defaultPart(id), meshes, hits[0].anchor);
   }
 
-  /** Not a joint marker, frame or collision shape. */
-  isModelMesh(o) {
-    for (let p = o; p; p = p.parent) if (p.userData.pick) return p.userData.pick.kind === 'link' && !p.userData.pick.collision;
-    return false;
+  /** What the models have under these names. Says so if there's nothing. */
+  find(match) {
+    const hits = this.views.flatMap((v) => v.nodes || []).filter((n) => match.some((p) => matches(p, n.name) || (n.alias && matches(p, n.alias))));
+    if (!hits.length && this.views.length) {
+      const names = [...new Set(this.views.flatMap((v) => v.nodes || []).map((n) => n.name).filter(Boolean))];
+      this.errors.push(`No part called "${match.join(', ')}". This model has: ${names.slice(0, 40).join(', ')}${names.length > 40 ? '…' : ''}`);
+    }
+    return hits;
+  }
+
+  /** Mistakes in the names of joints and in hover and click views, which would otherwise only do nothing. */
+  checkNames() {
+    const check = (joints, where) => {
+      for (const name of Object.keys(joints ?? {})) {
+        if (!this.views.some((v) => v.values?.has(name))) this.errors.push(`${where}joints: no movable joint called "${name}"`);
+      }
+    };
+    check(this.config.joints, '');
+    for (const [id, { hover, click }] of [...this.config.parts, ...this.config.objects]) {
+      for (const action of new Set([hover, click])) {
+        check(action.joints, `${id}: ${action === hover ? 'hover' : 'click'}: `);
+        const fit = action.view?.fit;
+        if (fit && !this.parts.has(fit)) this.find([fit]);
+      }
+    }
   }
 
   register(id, def, meshes, anchor) {
@@ -271,7 +289,7 @@ export class Scene {
     const add = (part, look) => {
       for (const m of part.meshes) looks.set(m, { ...looks.get(m), ...clean(look) });
     };
-    if (fade) for (const v of this.views) v.root.traverse((o) => o.isMesh && this.isModelMesh(o) && looks.set(o, { faded: true }));
+    if (fade) for (const v of this.views) v.root.traverse((o) => o.isMesh && isVisualMesh(o) && looks.set(o, { faded: true }));
     for (const p of this.parts.values()) add(p, { color: p.def.color, opacity: p.def.opacity, visible: p.def.visible });
     for (const { id, action } of this.active) {
       const p = this.parts.get(id);
@@ -295,28 +313,35 @@ export class Scene {
 
   // ---- joints --------------------------------------------------------------------------------------
 
-  /** Degrees (or metres for sliding joints). Only joints whose wanted value changed move, so dragged ones stay. */
+  /** Degrees (or metres for sliding joints), for every robot with a joint called that. Only joints whose wanted value changed move, so dragged ones stay. */
   setJoints(wanted) {
     const names = new Set([...Object.keys(this.wantedJoints), ...Object.keys(wanted)]);
     for (const name of names) {
       const value = wanted[name] ?? 0;
       if (value === this.wantedJoints[name]) continue;
-      const view = this.views.find((v) => v.values?.has(name));
-      if (view) this.jointTargets.set(name, { view, value: view.joints.get(name).data.type === 'prismatic' ? value : value * DEG });
-      else if (!(name in this.wantedJoints)) this.errors.push(`joints: no movable joint called "${name}"`);
+      this.views.forEach((view, i) => {
+        if (!view.values?.has(name)) return;
+        this.jointTargets.set(`${i}/${name}`, { view, name, value: view.joints.get(name).data.type === 'prismatic' ? value : value * DEG });
+      });
     }
     this.wantedJoints = { ...wanted };
   }
 
   /** Move joints a fraction of the way to where they should be. */
   stepJoints(k) {
-    for (const [name, t] of this.jointTargets) {
-      const goal = t.view.clampValue(name, t.value);
-      const next = THREE.MathUtils.lerp(t.view.getValue(name), goal, k);
+    for (const [key, { view, name, value }] of this.jointTargets) {
+      const goal = view.clampValue(name, value);
+      const next = THREE.MathUtils.lerp(view.getValue(name), goal, k);
       const done = Math.abs(next - goal) < 1e-4;
-      t.view.setValue(name, done ? goal : next);
-      if (done) this.jointTargets.delete(name);
+      view.setValue(name, done ? goal : next);
+      if (done) this.jointTargets.delete(key);
     }
+  }
+
+  /** A joint moved by hand stops going where it was going. */
+  dragJoint(view, name, value) {
+    this.jointTargets.delete(`${this.views.indexOf(view)}/${name}`);
+    view.setValue(name, value);
   }
 
   // ---- views ---------------------------------------------------------------------------------------

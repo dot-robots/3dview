@@ -40,6 +40,12 @@ function number(v, where) {
   return v;
 }
 
+/** `off`, `no` and "false" are text in YAML, which would count as true. */
+function switches(obj, names, where = '') {
+  for (const k of names) if (obj[k] !== undefined && typeof obj[k] !== 'boolean') throw new Error(`${where}${k} must be true or false`);
+  return obj;
+}
+
 function jointValues(v, where) {
   for (const [k, value] of Object.entries(keys(v, Object.keys(v || {}), where))) number(value, `${where}.${k}`);
   return v;
@@ -55,7 +61,7 @@ function view(v, where) {
 }
 
 function look(v, where) {
-  const out = { ...v };
+  const out = { ...switches(v, ['visible', 'highlight', 'fade'], `${where}.`) };
   if (out.color !== undefined) out.color = PALETTE[out.color] || String(out.color);
   if (out.opacity !== undefined) number(out.opacity, `${where}.opacity`);
   if (out.label !== undefined && out.label !== null) out.label = String(out.label);
@@ -78,6 +84,7 @@ function object(v, where) {
   const type = v?.type;
   if (!TYPES[type]) throw new Error(`${where}: type must be ${Object.keys(TYPES).join(', ')}`);
   const out = common(keys(v, ['type', 'on', 'onTop', ...TYPES[type], ...COMMON], where), where);
+  switches(out, ['onTop', 'arrow', 'dashed'], `${where}.`);
   out.color ??= PALETTE.red;
   if (type === 'line') {
     out.points ??= [out.from, out.to];
@@ -102,6 +109,7 @@ const mapValues = (obj, fn) => new Map(Object.entries(obj ?? {}).map(([k, v]) =>
 /** @param {string} text the YAML file. Throws an Error that says what to fix. */
 export function parseConfig(text) {
   const c = keys(load(text) ?? {}, TOP, 'the file');
+  switches(c, ['grid', 'axes', 'viewAxes', 'fadeEdges', 'perspective', 'drag', 'inspect']);
   const models = mapValues(c.models ?? (c.model ? { model: c.model } : {}), (v, id) => {
     const where = `models.${id}`;
     const m = typeof v === 'string' ? { src: v } : { ...keys(v, MODEL, where) };
@@ -167,6 +175,7 @@ export const defaultImagePart = (id) => common({ match: [id] }, id, PICTURE);
 /** @param {string} text the YAML file for a picture. Throws an Error that says what to fix. */
 export function parseImage(text) {
   const c = keys(load(text) ?? {}, ['image', 'background', 'view', 'parts', 'inspect'], 'the file');
+  switches(c, ['inspect']);
   if (typeof c.image !== 'string') throw new Error('the file needs a picture: image: board.svg');
   const parts = mapValues(c.parts, (v, id) => {
     const where = `parts.${id}`;

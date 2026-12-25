@@ -387,6 +387,14 @@ export function parseURDF(text) {
       diagnostics.push({ ...links.get(l).pos, severity: 'error', message: `Link "${l}" is part of a kinematic loop and can't be placed.` });
     }
   }
+  // Without its joints, the rest can still be built.
+  for (const [name, j] of joints) {
+    if (reachable.has(j.child)) continue;
+    joints.delete(name);
+    parentJoint.delete(j.child);
+    childJoints.delete(j.parent);
+  }
+  for (const j of joints.values()) if (j.mimic && !joints.has(j.mimic.joint)) j.mimic = null;
 
   const model = {
     name: robotEl.getAttribute('name') || 'robot',

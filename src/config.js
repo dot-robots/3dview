@@ -2,7 +2,7 @@
 import { load } from 'js-yaml';
 import { NAVIGATION } from './viewer/navigation.js';
 
-/** Colour names that mean the theme's colour. Any other CSS colour works too. */
+/** Color names that mean the theme's color. Any other CSS color works too. */
 const PALETTE = {
   red: '#c73737', green: '#2f9a4c', blue: '#2f6fd0', orange: '#d9730d', amber: '#c98a00',
   purple: '#8a4fbf', teal: '#1f8f8f', gray: '#8c8c8c', grey: '#8c8c8c',

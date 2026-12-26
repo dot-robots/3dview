@@ -8,7 +8,7 @@ import { MOVABLE_TYPES } from '../urdf/parser.js';
 import { treeOf } from './bvh.js';
 import { jointLimits } from './robot.js';
 
-const TOUCH = 2e-4; // metres: parts resting on each other aren't colliding until they're this far in
+const TOUCH = 2e-4; // meters: parts resting on each other aren't colliding until they're this far in
 const SETTLED = 250; // ms without movement
 const SLOW = 40; // ms: overlaps that take longer to work out wait until the robot is still
 // shortcut: above this only the outline of an overlap is shown, as its volume takes seconds; a worker would lift it.

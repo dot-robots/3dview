@@ -3,18 +3,17 @@ import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { edgeAt, isCorner, surfaceAt, topologyOf } from './features.js';
+import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { edgeAt, faceOf, isCorner, surfaceAt, topologyOf } from './features.js';
+import { WORLD, WorldGuides, worldAt } from './world.js';
 
 const SNAP = 10; // px
-export const COLORS = { mark: 0xc026d3, hover: 0xe879f9, axes: [0xd63333, 0x2a9d4a, 0x2f6fd0] };
+const FRAME_SNAP = 40;
+/** What a click picks: whatever is there (faces, edges, corners, holes), only whole faces, one triangle, the exact point, or a link's frame. */
+export const PICK_MODES = ['any', 'face', 'triangle', 'point', 'frame'];
+export const COLORS = { mark: 0xc026d3, hover: 0xe879f9, active: 0x2f6fd0, axes: [0xd63333, 0x2a9d4a, 0x2f6fd0] };
 
-const v = (...p) => new THREE.Vector3(...p);
-const plane = (...normal) => ({ type: 'face', world: true, at: v(), normal: v(...normal) });
-const axis = (...b) => ({ type: 'cylinder', world: true, at: v(), a: v(), b: v(...b) });
-/** The world's own planes and axes, which can be picked too (see pickWorld). */
-export const WORLD = { x: axis(1, 0, 0), y: axis(0, 1, 0), z: axis(0, 0, 1), xy: plane(0, 0, 1), xz: plane(0, 1, 0), yz: plane(1, 0, 0) };
-
-/** A picked thing in the world: { type, at (where it was clicked), … }. A circle stands for its centre, a cylinder for its axis. */
+/** A picked thing in the world: { type, at (where it was clicked), … }. A circle stands for its center, a cylinder for its axis. */
 export function placed(f, matrix) {
   if (f.world) return WORLD[f.world];
   const to = (v) => v && v.clone().applyMatrix4(matrix);
@@ -27,25 +26,39 @@ export const onTop = { depthTest: false, transparent: true };
 export class Picker {
   constructor(viewer, name) {
     this.viewer = viewer;
-    this.snap = true; // to faces, edges and corners, instead of the exact point
+    this.mode = 'any'; // see PICK_MODES and setMode
+    this.shafts = true; // a round side is picked as its axis, not as the flat piece that was clicked
     this.picks = []; // up to two
+    this.replacing = null; // which of them the next click replaces, see replace
     this.hovered = null;
     this.group = new THREE.Group();
     this.group.name = name;
     viewer.scene.add(this.group);
     this.marks = new THREE.Group(); // on the parts
     this.group.add(this.marks);
+    this.guides = new WorldGuides();
+    this.group.add(this.guides);
+    this.pointed = null; // see pointWorld
   }
 
   setEnabled(on) {
     if (on) this.viewer.setTool(this);
     else if (this.viewer.tool === this) this.viewer.setTool(null);
-    if (!on) this.clear();
+    if (!on) {
+      this.clear();
+      this.guides.visible = false; // no more updates
+    } else this.drawMarks();
+  }
+
+  setMode(mode) {
+    this.mode = mode;
+    this.hovered = null;
+    this.drawMarks();
   }
 
   clear() {
     this.picks = [];
-    this.hovered = null;
+    this.hovered = this.pointed = this.replacing = null;
     this.refresh();
   }
 
@@ -55,14 +68,51 @@ export class Picker {
   }
 
   add(found) {
-    if (this.picks.length === 2) this.picks = [];
-    this.picks.push(found);
+    if (this.replacing !== null) this.picks[this.replacing] = found;
+    else {
+      if (this.picks.length === 2) this.picks = [];
+      this.picks.push(found);
+    }
+    this.replacing = null;
+    this.refresh();
+  }
+
+  /** The next pick takes the place of this one. The same one again, or null: it doesn't. */
+  replace(i) {
+    this.replacing = i === this.replacing ? null : i;
+    this.refresh();
+  }
+
+  /** Pick a link's frame. */
+  pickFrame(link) {
+    this.add(this.frameOf(link));
+  }
+
+  frameOf(link) {
+    return { type: 'frame', link, at: new THREE.Vector3(), shapes: shapesOf(this.view, link), key: `frame ${link}` };
+  }
+
+  /** Not picked any more. */
+  unpick(i) {
+    this.picks.splice(i, 1);
+    this.replacing = null;
     this.refresh();
   }
 
   /** id: a key of WORLD. */
   pickWorld(id) {
+    this.pointed = null; // picked now
     this.add({ type: 'world', world: id });
+  }
+
+  /** Light up one of the world's axes or planes, as when the mouse is on it in the 3D view. id: a key of WORLD, or null. */
+  pointWorld(id) {
+    this.pointed = id;
+  }
+
+  /** Can the world's axes and planes be picked now? */
+  get offersWorld() {
+    return true;
   }
 
   // ---- called by the viewer ----
@@ -97,6 +147,14 @@ export class Picker {
     view.root.updateWorldMatrix(true, true);
     for (const m of this.marks.children) m.matrix.copy(view.links.get(m.userData.link).obj.matrixWorld);
     this.sizeDots();
+    this.guides.show(this.worldSize(), this.offersWorld, [...this.picks, this.hovered].map((f) => f?.world).concat(this.pointed).filter(Boolean));
+  }
+
+  /** How far out the world's axes and planes are drawn: a bit past the robot. */
+  worldSize() {
+    const { min, max } = this.view.roughBounds();
+    const far = Math.max(...[...min, ...max].map(Math.abs));
+    return (Number.isFinite(far) && far * 1.25) || 1;
   }
 
   /** A picked thing, where it is now. */
@@ -106,28 +164,58 @@ export class Picker {
 
   // ---- finding ----
 
+  /** The frame that's nearest on the screen, also when it's inside a part. */
+  nearestFrame(x, y) {
+    let best = null;
+    for (const [link, { obj }] of this.view?.links || []) {
+      const d = this.pixels(new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld), x, y);
+      if (d < (best?.d ?? FRAME_SNAP)) best = { d, link };
+    }
+    return best && this.frameOf(best.link);
+  }
+
   find(x, y) {
+    if (this.mode === 'frame') {
+      const frame = this.nearestFrame(x, y);
+      if (frame) return frame;
+    }
     let pick = this.viewer.pick(x, y);
+    let world = null;
+    if (!pick && this.view && this.offersWorld) {
+      const id = worldAt(this.viewer.raycaster.ray, this.worldSize(), (p) => SNAP * 0.8 * this.viewer.metersPerPixel(p));
+      if (id) world = { type: 'world', world: id, key: `world ${id}` };
+      if (WORLD[id]?.b) return world; // a plane is behind everything: first look for a part close by
+    }
     // Just beside a part: its outer edges and corners are easily missed.
-    for (let i = 0; !pick && this.snap && i < 8; i++) pick = this.viewer.pick(x + SNAP * 0.6 * Math.cos((i * Math.PI) / 4), y + SNAP * 0.6 * Math.sin((i * Math.PI) / 4));
-    if (!pick) return null;
+    for (let i = 0; !pick && this.mode === 'any' && i < 8; i++) pick = this.viewer.pick(x + SNAP * 0.6 * Math.cos((i * Math.PI) / 4), y + SNAP * 0.6 * Math.sin((i * Math.PI) / 4));
+    if (!pick || this.mode === 'frame') return world;
     const { robot } = pick;
     const link = pick.kind === 'joint' ? robot.joints.get(pick.name).data.child : pick.name;
     const { obj } = robot.links.get(link);
     const base = { link, shapes: shapesOf(robot, link) };
-    if (pick.kind !== 'link') return { ...base, type: 'frame', at: new THREE.Vector3(), key: `frame ${link}` };
+    const facesOnly = this.mode === 'face' || this.mode === 'triangle';
+    if (pick.kind !== 'link') return facesOnly ? null : this.frameOf(link);
     const toLink = obj.matrixWorld.clone().invert();
     const at = pick.point.clone().applyMatrix4(toLink);
     const exact = { ...base, type: 'point', at };
-    const topo = this.snap && topologyOf(pick.object.geometry);
-    if (!topo || pick.faceIndex === undefined) return exact;
-
+    if (this.mode === 'point' || pick.faceIndex === undefined) return exact;
     const m = toLink.multiply(pick.object.matrixWorld); // from the mesh to the link
     const local = (p) => p.clone().applyMatrix4(m);
+    const id = `${link} ${pick.object.id}`;
+    const flat = (triangles, key) => {
+      // From the corners, as a stretched mesh turns its normals.
+      const [a, b, c] = triangles;
+      const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+      return normal.lengthSq() ? { ...base, type: 'face', at, normal, triangles, key: `${id} ${key}` } : exact;
+    };
+    const piece = (whole) => flat(faceOf(pick.object.geometry, pick.faceIndex, whole).map(local), `piece ${pick.faceIndex}`);
+    if (this.mode === 'triangle') return piece(false);
+    const topo = topologyOf(pick.object.geometry);
+    if (!topo) return facesOnly ? piece(true) : exact;
+
     const scale = Math.cbrt(Math.abs(m.determinant()));
     const surface = surfaceAt(topo, pick.faceIndex);
-    const id = `${link} ${pick.object.id}`;
-    const near = this.nearestEdge(topo, surface.edges, pick.object.matrixWorld, x, y, pick.point);
+    const near = !facesOnly && this.nearestEdge(topo, surface.edges, pick.object.matrixWorld, x, y, pick.point);
     if (near) {
       for (const p of [near.edge.a, near.edge.b]) {
         if (isCorner(topo, near.edge, p) && this.pixels(topo.points[p].clone().applyMatrix4(pick.object.matrixWorld), x, y) < SNAP) {
@@ -146,13 +234,11 @@ export class Picker {
       }
       return { ...base, type: 'point', at: onEdge };
     }
-    if (surface.type === 'curved') return exact;
+    if (surface.type === 'curved' || (surface.type === 'cylinder' && !this.shafts)) return facesOnly ? piece(true) : exact;
     const triangles = [...surface.tris].flatMap((t) => [0, 1, 2].map((i) => local(topo.points[topo.corners[t * 3 + i]])));
-    const key = `${id} surface ${Math.min(...surface.tris)}`;
-    if (surface.type === 'cylinder') return { ...base, type: 'cylinder', at, a: local(surface.a), b: local(surface.b), radius: surface.radius * scale, triangles, key };
-    // From the corners, as a stretched mesh turns its normals.
-    const big = triangles.slice(0, 3);
-    return { ...base, type: 'face', at, normal: big[1].clone().sub(big[0]).cross(big[2].clone().sub(big[0])).normalize(), triangles, key };
+    const key = `surface ${surface.tris.values().next().value}`;
+    if (surface.type === 'cylinder') return { ...base, type: 'cylinder', at, a: local(surface.a), b: local(surface.b), radius: surface.radius * scale, triangles, key: `${id} ${key}` };
+    return flat(triangles, key);
   }
 
   pixels(p, x, y) {
@@ -163,7 +249,7 @@ export class Picker {
 
   nearestEdge(topo, edges, matrix, x, y, hit) {
     // Near on the screen can be the far side of the part: it has to be near in space too.
-    const reach = SNAP * 4 * this.viewer.metresPerPixel(hit);
+    const reach = SNAP * 4 * this.viewer.metersPerPixel(hit);
     const box = this.viewer.renderer.domElement.getBoundingClientRect();
     const mouse = { x: x - box.left, y: y - box.top };
     let best = null;
@@ -184,9 +270,11 @@ export class Picker {
     for (const m of this.marks.children) m.traverse((o) => {
       o.geometry?.dispose();
       o.material?.dispose();
+      o.element?.remove();
     });
     this.marks.clear();
-    for (const f of [...this.picks, this.hovered]) if (f && !f.world) this.marks.add(this.markOf(f, f === this.hovered ? COLORS.hover : COLORS.mark));
+    if (this.mode === 'frame' && this.view && this.viewer.tool === this) for (const link of this.view.links.keys()) this.marks.add(this.markOf(this.frameOf(link), COLORS.active));
+    for (const f of [...this.picks, this.hovered]) if (f && !f.world) this.marks.add(this.markOf(f, f === this.hovered ? COLORS.hover : f === this.picks[this.replacing] ? COLORS.active : COLORS.mark));
   }
 
   markOf(f, color) {
@@ -201,7 +289,7 @@ export class Picker {
     };
     if (f.triangles) {
       const geometry = new THREE.BufferGeometry().setFromPoints(f.triangles);
-      add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ ...onTop, color, opacity: 0.35, side: THREE.DoubleSide })), 24);
+      add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ ...onTop, color, opacity: 0.5, side: THREE.DoubleSide })), 24);
     }
     const path = f.outline ? f.outline : f.a ? [f.a, f.b] : null;
     if (path && f.type === 'circle') {
@@ -214,8 +302,14 @@ export class Picker {
     if (!['edge', 'cylinder'].includes(f.type)) {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ ...onTop, color }));
       dot.position.copy(f.at);
-      dot.userData.dot = true;
-      add(dot, 26);
+      dot.userData.dot = color === COLORS.active && f.type === 'frame' ? 0.7 : 1;
+      add(dot, 26 + dot.userData.dot);
+      if (this.mode === 'frame' && f === this.hovered) {
+        const el = document.createElement('div');
+        el.className = 'label3d label3d--link';
+        el.append(Object.assign(document.createElement('span'), { textContent: f.link }));
+        g.add(new CSS2DObject(el));
+      }
     }
     return g;
   }
@@ -224,7 +318,7 @@ export class Picker {
   sizeDots() {
     const { camera, controls } = this.viewer;
     const size = camera.position.distanceTo(controls.target) * 0.006;
-    for (const m of this.marks.children) for (const o of m.children) if (o.userData.dot) o.scale.setScalar(size);
+    for (const m of this.marks.children) for (const o of m.children) if (o.userData.dot) o.scale.setScalar(size * o.userData.dot);
   }
 }
 

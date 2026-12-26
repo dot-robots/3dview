@@ -100,7 +100,7 @@ export function linkInertias(view) {
   }));
 }
 
-/** A colour for each part: darker is heavier; red has no mass, amber can't be right. */
+/** A color for each part: darker is heavier; red has no mass, amber can't be right. */
 export function massColors(masses) {
   const known = [...masses.values()].filter((m) => m.mass > 0).map((m) => Math.log(m.mass));
   const [low, high] = [Math.min(...known), Math.max(...known)];
@@ -112,9 +112,12 @@ export function massColors(masses) {
   }));
 }
 
-export const formatMass = (kg) => (kg === null ? 'no mass' : kg < 0.1 ? `${+(kg * 1000).toPrecision(3)} g` : `${+kg.toPrecision(3)} kg`);
+let massFormat = null;
+/** Write masses another way: fn(kg) => text. */
+export const setMassFormat = (fn) => (massFormat = fn);
+export const formatMass = (kg) => (kg === null ? 'no mass' : massFormat ? massFormat(kg) : kg < 0.1 ? `${+(kg * 1000).toPrecision(3)} g` : `${+kg.toPrecision(3)} kg`);
 
-/** A mass's centre and inertia for a link as if it were its bounding box: { xyz, ixx, iyy, izz }, or null if it has no shape. */
+/** A mass's center and inertia for a link as if it were its bounding box: { xyz, ixx, iyy, izz }, or null if it has no shape. */
 export function boxInertia(view, link, mass) {
   const l = view.links.get(link);
   view.root.updateWorldMatrix(true, true);

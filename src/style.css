@@ -51,7 +51,7 @@ dot-image > .dot-image-labels { position: absolute; inset: 0; pointer-events: no
 dot-image .label3d { position: absolute; transform: translate(-50%, -100%); }
 dot-image .label3d[hidden] { display: none; }
 
-/* Words that name a part: [the gripper](3d:gripper), [the camera](image:camera). An inline colour on the word wins over all of this. */
+/* Words that name a part: [the gripper](3d:gripper), [the camera](image:camera). An inline color on the word wins over all of this. */
 :is(a[href^='3d:'], a[href^='image:'])[href] {
   color: var(--part-color, #c73737); font-weight: 700; cursor: pointer;
   text-decoration: underline dotted 0.08em; text-underline-offset: 0.18em; border-radius: 0.2em;

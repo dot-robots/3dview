@@ -8,7 +8,8 @@ const AXES = [['X', '#d63333', [1, 0, 0]], ['Y', '#238a40', [0, 1, 0]], ['Z', '#
 const clamp = (v) => Math.min(1, Math.max(0, v));
 
 export class ViewAxes {
-  constructor(container, { at, onMove = () => {} }) {
+  /** below: room to keep free under it, in px */
+  constructor(container, { at, below = 0, onMove = () => {} }) {
     const el = document.createElement('div');
     this.el = el;
     el.className = 'view-axes';
@@ -27,11 +28,11 @@ export class ViewAxes {
     const place = (next) => {
       at = next.map(clamp);
       el.style.left = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN * 2}px) * ${at[0]})`;
-      el.style.top = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN * 2}px) * ${at[1]})`;
+      el.style.top = `calc(${MARGIN}px + (100% - ${SIZE + MARGIN * 2 + below}px) * ${at[1]})`;
     };
     place(at);
     const moveBy = (dx, dy, from = at) => {
-      place([from[0] + dx / Math.max(1, container.clientWidth - SIZE - MARGIN * 2), from[1] + dy / Math.max(1, container.clientHeight - SIZE - MARGIN * 2)]);
+      place([from[0] + dx / Math.max(1, container.clientWidth - SIZE - MARGIN * 2), from[1] + dy / Math.max(1, container.clientHeight - SIZE - MARGIN * 2 - below)]);
     };
     let grab = null;
     el.addEventListener('pointerdown', (e) => {

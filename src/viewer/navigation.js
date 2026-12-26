@@ -1,7 +1,7 @@
 // The mouse controls to choose from: the viewer's own, and the defaults of well-known CAD programs.
 //
 // drag: the buttons held (added up: 1 left, 2 right, 4 middle) and keys -> what dragging does.
-// Without drag, it's OrbitControls' own. wheelBack: scrolling back (towards you) zooms in.
+// Without drag, it's OrbitControls' own. wheelBack: scrolling back (toward you) zooms in.
 export const NAVIGATION = {
   default: { name: 'Default', hint: [['Drag', 'to orbit'], ['Right-drag', 'pan'], ['Scroll', 'zoom']] },
   freecad: {

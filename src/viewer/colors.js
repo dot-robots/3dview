@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** A colour (#rrggbb) for each name, with neighbours in the list far apart: hues a golden angle apart, in 3 lightnesses. */
+/** A color (#rrggbb) for each name, with neighbors in the list far apart: hues a golden angle apart, in 3 lightnesses. */
 export function distinctColors(names) {
   return new Map([...names].map((name, i) => {
     const hue = (i * 137.508 + 200) % 360;

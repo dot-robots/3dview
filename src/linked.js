@@ -42,7 +42,7 @@ export class LinkedView extends HTMLElement {
     for (const m of messages) console.error(m);
   }
 
-  /** Words take their part's colour; a word with a colour of its own gives it to the part. */
+  /** Words take their part's color; a word with a color of its own gives it to the part. */
   linkWords() {
     this.ownErrors ??= this.scene.errors.length; // the rest are about words
     this.scene.errors.length = this.ownErrors;

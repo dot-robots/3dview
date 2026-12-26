@@ -105,7 +105,7 @@ export function createJointMarker(joint) {
 }
 
 /**
- * Line from a frame to a child frame: a dot on each, and a colour that deepens towards the child, as the small
+ * Line from a frame to a child frame: a dot on each, and a color that deepens toward the child, as the small
  * arrowhead points. A light edge keeps it readable over any part. It goes in the parent's frame and is drawn
  * through the meshes, as frames are usually inside them.
  * Returns { group, update(to, size) }: `to` is the child's origin in the parent's frame.
@@ -126,13 +126,14 @@ export function createConnection() {
     add(new Line2(line, new LineMaterial({ ...edge, linewidth: 6 })), 8.1),
     add(new Line2(line, new LineMaterial({ ...onTop, vertexColors: true, linewidth: 3 })), 8.3),
   ];
-  const dots = [CONNECTION_FROM, CONNECTION_TO].map((color) => [flat(sphere, edge, 8.2), flat(sphere, { color }, 8.4)]);
+  // One line's end is where the next one starts: always the same dot on top, or they'd flicker.
+  const dots = [CONNECTION_FROM, CONNECTION_TO].map((color, i) => [flat(sphere, edge, 8.2), flat(sphere, { color }, 8.5 - i * 0.05)]);
   const head = [flat(cone, edge, 8.2), flat(cone, { color: CONNECTION_MIDDLE }, 8.4)];
   return {
     group,
     update(to, size) {
       const length = to.length();
-      group.scale.setScalar(length > 1e-6 ? 1 : 0); // frames in the same place have no line
+      for (const o of group.children) o.visible = length > 1e-6; // frames in the same place have no line
       if (length <= 1e-6) return;
       alignZ(group, to.toArray());
       for (const l of lines) l.scale.z = length;
@@ -154,7 +155,7 @@ export function createConnection() {
 
 /**
  * Position + limit indicator for a movable joint, built in absolute units
- * (prismatic travel is in metres, so this can't simply be scaled).
+ * (prismatic travel is in meters, so this can't simply be scaled).
  *   revolute   -> arc from lower to upper, needle at current angle
  *   continuous -> full ring, needle at current angle
  *   prismatic  -> track from lower to upper, puck at current position

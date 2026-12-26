@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { distinctColors } from '../src/viewer/colors.js';
 
-test('every part gets a colour of its own', () => {
+test('every part gets a color of its own', () => {
   const names = Array.from({ length: 60 }, (_, i) => `link_${i}`);
   const colors = distinctColors(names);
   assert.deepEqual([...colors.keys()], names);

@@ -61,7 +61,7 @@ export function between(A, B) {
 /**
  * The measuring tool. While it's on (`setEnabled`), clicks in the 3D view pick what to measure from and to.
  * onChange({ picks: [{ type, link, length?, radius?, world? }], result: null | { distance (null: only an angle), xyz, angle, clicked } })
- * format(metres) writes a length on the labels.
+ * format(meters) writes a length on the labels.
  */
 export class Measure extends Picker {
   constructor(viewer, { onChange = () => {}, format = (v) => `${(v * 1000).toFixed(1)} mm` } = {}) {

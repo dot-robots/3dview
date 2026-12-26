@@ -11,7 +11,7 @@ const MET = 1e-4; // a bit more, for joint values rounded when they're saved
 function asShape(f, other) {
   if (f.type === 'face') return { kind: 'plane', p: f.at, d: f.normal };
   if (f.type === 'edge' || f.type === 'cylinder') return { kind: 'line', p: f.a, d: f.b.clone().sub(f.a).normalize() };
-  // A round hole: its axis next to something with a direction, its centre on a face or a point.
+  // A round hole: its axis next to something with a direction, its center on a face or a point.
   if (f.type === 'circle' && ['edge', 'cylinder', 'circle'].includes(other)) return { kind: 'line', p: f.at, d: f.normal };
   return { kind: 'point', p: f.at, d: f.type === 'circle' ? f.normal : null };
 }
@@ -131,7 +131,7 @@ export function solve(model, constraints, values, { size = 1, limits = () => nul
     const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...origin.rpy, 'ZYX')).setPosition(...origin.xyz);
     return [n, { origin: m, axis: new THREE.Vector3(...axis).normalize(), type, ...mimic(n) }];
   }));
-  // Sliding joints count in robot sizes, so a metre isn't the same as a radian.
+  // Sliding joints count in robot sizes, so a meter isn't the same as a radian.
   const unit = vars.map((n) => (model.joints.get(n).type === 'prismatic' ? size : 1));
   const errors = (x) => {
     const at = (n) => (vars.includes(n) ? x[vars.indexOf(n)] * unit[vars.indexOf(n)] : values.get(n) ?? 0);
@@ -177,7 +177,8 @@ export function solve(model, constraints, values, { size = 1, limits = () => nul
 /**
  * The tool. While it's on (`setEnabled`), clicks pick two things (or pickWorld for one of them); `apply` lines them up,
  * and keeps the earlier ones lined up too. Nothing is moved when there's no way to do it.
- * onChange({ picks, options: { relation: name }, constraints: [{ a, b, relation, name, turnable, met }], moved })
+ * A click on something that's picked unpicks it; replace(i) and unpick(i) change one of the two.
+ * onChange({ picks, replacing, world: can one of the world's be picked now, options: { relation: name }, constraints: [{ a, b, relation, name, turnable, met }], moved })
  * onMove(Map of joint -> value): set these.
  */
 export class Align extends Picker {
@@ -192,6 +193,19 @@ export class Align extends Picker {
     this.constraints = [];
     this.before = null;
     super.setEnabled(on);
+  }
+
+  /** Only to line a part up with. */
+  get offersWorld() {
+    const other = this.replacing === null ? this.picks.length === 1 && this.picks[0] : this.picks[1 - this.replacing];
+    return !!other && !other.world;
+  }
+
+  click(x, y) {
+    const found = this.find(x, y);
+    const again = found?.key === undefined ? -1 : this.picks.findIndex((f) => f.key === found.key);
+    if (again >= 0 && this.replacing === null) this.unpick(again);
+    else if (found) this.add(found);
   }
 
   refresh() {
@@ -217,6 +231,8 @@ export class Align extends Picker {
     const about = ({ type, link, length, radius, world }) => ({ type, link, length, radius, world });
     this.onChange({
       picks: this.picks.map(about),
+      replacing: this.replacing,
+      world: this.offersWorld,
       options: this.picks[1] ? relations(...this.picks.map((f) => this.place(f))) : {},
       constraints: this.constraints.map((c, i) => ({ ...c, a: about(c.a), b: about(c.b), met: met[i] })),
       moved,

@@ -98,21 +98,47 @@ export class MeshLibrary {
     return this.files.length;
   }
 
-  /** @param {Array<{path:string,file:File}>} entries */
+  /** Add files, or put them in the place of the ones with the same paths. @param {Array<{path:string,file:File}>} entries */
   addFiles(entries) {
+    const replaced = new Set();
     for (const { path, file } of entries) {
       const norm = normalizePath(path);
       const lower = norm.toLowerCase();
       const existing = this.files.findIndex((f) => f.lower === lower);
       const rec = { path: norm, lower, file };
-      if (existing >= 0) this.files[existing] = rec;
+      if (existing >= 0) {
+        this.files[existing] = rec;
+        replaced.add(lower);
+      }
       else this.files.push(rec);
       const old = this.blobUrls.get(lower);
       if (old) URL.revokeObjectURL(old);
       this.blobUrls.delete(lower);
     }
-    // Previously-missing meshes may resolve now.
-    for (const [key, entry] of this.cache) if (entry.state !== 'ok' || key.startsWith('file:')) this.cache.delete(key);
+    // Missing meshes may be found now, and ones that use other files (an .mtl, pictures) may look different.
+    const others = entries.some(({ path }) => !SUPPORTED.has(extOf(path)));
+    for (const [key, entry] of this.cache) {
+      if (entry.state !== 'ok' || replaced.has(key.slice(5)) || (others && /^file:.*\.(obj|dae|gltf)$/.test(key))) this.cache.delete(key);
+    }
+    for (const [key, texture] of this.textures || []) {
+      if (!replaced.has(key.slice(5))) continue;
+      texture.dispose();
+      this.textures.delete(key);
+    }
+  }
+
+  /** The opened file ({ path, file }) that a mesh URI is, or null. */
+  fileOf(uri) {
+    const key = this.resolve(uri)?.key;
+    return (key?.startsWith('file:') && this.files.find((f) => f.lower === key.slice(5))) || null;
+  }
+
+  /** The .mtl file that goes with an opened .obj, as fileOf does. */
+  mtlOf(rec, text) {
+    const mtl = text.match(/^mtllib\s+(.+?)\s*$/m)?.[1];
+    if (!mtl) return null;
+    const beside = normalizePath(`${rec.path.split('/').slice(0, -1).join('/')}/${mtl}`).toLowerCase();
+    return this.files.find((f) => f.lower === beside) || this.findFile(mtl);
   }
 
   blobUrlFor(rec) {
@@ -189,7 +215,8 @@ export class MeshLibrary {
 
   /**
    * Returns the cached entry for a mesh URI, starting the load if needed.
-   * entry.state: 'loading' | 'ok' | 'error'. entry.promise resolves when settled.
+   * entry.state: 'loading' | 'ok' | 'error'. entry.promise resolves when settled. entry.bytes: the file's size,
+   * entry.ms: how long it took to load and read.
    */
   get(uri) {
     const res = this.resolve(uri);
@@ -201,9 +228,11 @@ export class MeshLibrary {
     }
     let entry = this.cache.get(res.key);
     if (entry) return entry;
-    entry = { state: 'loading', value: null, error: null, promise: null };
-    entry.promise = this.loadUrl(res.url, res.ext)
+    entry = { state: 'loading', value: null, error: null, promise: null, bytes: null, ms: null };
+    const from = performance.now();
+    entry.promise = this.loadUrl(res.url, res.ext, ({ loaded }) => (entry.bytes = loaded))
       .then((value) => {
+        entry.ms = performance.now() - from;
         entry.state = 'ok';
         entry.value = value;
       })
@@ -215,17 +244,17 @@ export class MeshLibrary {
     return entry;
   }
 
-  async loadUrl(url, ext) {
+  async loadUrl(url, ext, onProgress) {
     switch (ext) {
       case 'stl': {
-        const geometry = await new STLLoader(this.manager).loadAsync(url);
+        const geometry = await new STLLoader(this.manager).loadAsync(url, onProgress);
         geometry.deleteAttribute('normal');
         weld(geometry);
         geometry.computeVertexNormals(); // only for the shadows: its triangles are drawn flat, as an STL has no others
         return { kind: 'geometry', geometry, flat: true };
       }
       case 'dae': {
-        const dae = await new ColladaLoader(this.manager).loadAsync(url);
+        const dae = await new ColladaLoader(this.manager).loadAsync(url, onProgress);
         // RViz/Gazebo ignore the Collada up_axis; three rotates Z_UP files to Y_UP. Undo that.
         const up = dae.scene.rotation.x ? 'z' : 'y';
         dae.scene.rotation.set(0, 0, 0);
@@ -234,30 +263,31 @@ export class MeshLibrary {
       }
       case 'obj': {
         const loader = new OBJLoader(this.manager);
-        const text = await new THREE.FileLoader(this.manager).loadAsync(url);
+        const text = await new THREE.FileLoader(this.manager).loadAsync(url, onProgress);
         const mtl = text.match(/^mtllib\s+(.+?)\s*$/m)?.[1];
-        const materials = mtl && !url.startsWith('blob:')
-          ? await new MTLLoader(this.manager).loadAsync(new URL(mtl, new URL(url, location.href)).href).catch(() => null)
-          : null;
+        const opened = this.files.find((f) => this.blobUrls.get(f.lower) === url);
+        const at = opened ? this.mtlOf(opened, text) : null;
+        const from = at ? this.blobUrlFor(at) : mtl && !opened ? new URL(mtl, new URL(url, location.href)).href : null;
+        const materials = from ? await new MTLLoader(this.manager).loadAsync(from).catch(() => null) : null;
         if (materials) loader.setMaterials(materials);
-        // OBJ without an .mtl comes back with default materials; let the URDF colour it.
+        // OBJ without an .mtl comes back with default materials; let the URDF color it.
         return { kind: 'object', object: weldAll(loader.parse(text)), ownMaterials: !!materials };
       }
       case 'glb':
       case 'gltf': {
-        const gltf = await new GLTFLoader(this.manager).loadAsync(url);
+        const gltf = await new GLTFLoader(this.manager).loadAsync(url, onProgress);
         return { kind: 'object', object: gltf.scene, ownMaterials: true, up: 'y' };
       }
       case 'ply': {
-        const geometry = await new PLYLoader(this.manager).loadAsync(url);
+        const geometry = await new PLYLoader(this.manager).loadAsync(url, onProgress);
         if (!geometry.attributes.normal) geometry.computeVertexNormals();
         geometry.hasColors = !!geometry.attributes.color;
         return { kind: 'geometry', geometry };
       }
       case '3mf':
-        return { kind: 'object', object: await new ThreeMFLoader(this.manager).loadAsync(url), ownMaterials: true };
+        return { kind: 'object', object: await new ThreeMFLoader(this.manager).loadAsync(url, onProgress), ownMaterials: true };
       case 'step': case 'stp': case 'iges': case 'igs': case 'brep': case 'brp':
-        return { kind: 'object', object: await loadCad(url, CAD[ext]), ownMaterials: true };
+        return { kind: 'object', object: await loadCad(url, CAD[ext], onProgress), ownMaterials: true };
       default:
         throw new Error(`unsupported format .${ext}`);
     }
@@ -278,11 +308,12 @@ export class MeshLibrary {
   }
 }
 
-/** STEP, IGES and BREP, through OpenCascade in a worker (it takes seconds for big files). Millimetres. */
-async function loadCad(url, format) {
+/** STEP, IGES and BREP, through OpenCascade in a worker (it takes seconds for big files). Millimeters. */
+async function loadCad(url, format, onProgress) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const buffer = new Uint8Array(await res.arrayBuffer());
+  onProgress({ loaded: buffer.length });
   const base = import.meta.url; // occt/ sits next to the built 3dview.js
   const worker = new Worker(new URL('occt/occt-import-js-worker.js', base));
   const cad = await new Promise((resolve, reject) => {
@@ -319,7 +350,7 @@ export function cadMesh(m) {
   let materials = material(m.color);
   const faces = m.brep_faces || [];
   if (faces.some((f) => f.color)) {
-    // Faces can have colours of their own. Those with the same one are put together, as each group is drawn separately.
+    // Faces can have colors of their own. Those with the same one are put together, as each group is drawn separately.
     const byColor = new Map();
     for (const f of faces) {
       const key = String(f.color || m.color);

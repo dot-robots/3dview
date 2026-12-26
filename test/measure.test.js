@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 import { edgeAt, surfaceAt, topologyOf } from '../src/viewer/features.js';
 import { between } from '../src/viewer/measure.js';
-import { WORLD } from '../src/viewer/picker.js';
+import { WORLD, worldAt } from '../src/viewer/world.js';
 
 const close = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) < tolerance, `${a} is not ${b}`);
 const v = (...p) => new THREE.Vector3(...p);
@@ -64,4 +64,30 @@ test('angles to the world', () => {
   close(between(tilted, WORLD.z).angle, Math.PI / 2 - 0.5);
   const flat = between({ ...tilted, normal: v(0, 0, 1) }, WORLD.xy);
   close(flat.from.distanceTo(flat.to), 3); // parallel: its height
+});
+
+test('pointing at the world: an axis first, else the nearest plane, as far as they go', () => {
+  const at = (from, to) => worldAt(new THREE.Ray(v(...from), v(...to).sub(v(...from)).normalize()), 1, () => 0.05);
+  assert.equal(at([3, 3, 3], [0.5, 0.02, 0]), 'x');
+  assert.equal(at([3, 3, 3], [0, 0, -0.9]), 'z');
+  assert.equal(at([3, 3, 3], [0.6, 0.3, 0]), 'xy');
+  assert.equal(at([3, 0.5, 0.5], [0, 0.5, 0.5]), 'yz');
+  assert.equal(at([0.5, 0.5, 0.5], [0.5, 2, 0.5]), null); // away from them
+  assert.equal(at([3, 3, 3], [5, 3, 2.9]), null);
+});
+
+test('flat faces that share an edge, or a part of one, are one face', () => {
+  const box = (w, x, y = 0) => new THREE.BoxGeometry(w, 1, 1).toNonIndexed().translate(x, y, 0);
+  const upOf = (...boxes) => {
+    const all = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(boxes.flatMap((b) => [...b.attributes.position.array]), 3));
+    const topo = topologyOf(all);
+    return surfaceAt(topo, topo.normals.findIndex((n) => n.z > 0.9));
+  };
+  const one = upOf(box(1, 0), box(1, 1)); // the edge between them has four triangles
+  assert.equal(one.tris.size, 4);
+  assert.equal(one.edges.length, 6);
+  assert.equal(upOf(box(2, 0), box(1, 0.7, 1)).tris.size, 4); // half an edge
+  assert.equal(upOf(box(1, 0), box(1, 1, 1)).tris.size, 2); // only a corner
+  assert.equal(upOf(box(1, 0), box(1, 1.01)).tris.size, 2); // a gap
+  assert.equal(upOf(box(1, 0), box(1, 1).translate(0, 0, 0.01)).tris.size, 2); // a step
 });

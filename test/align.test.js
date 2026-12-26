@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { relations, solve } from '../src/viewer/align.js';
-import { WORLD } from '../src/viewer/picker.js';
+import { Align, relations, solve } from '../src/viewer/align.js';
+import { WORLD } from '../src/viewer/world.js';
 
 const v = (...p) => new THREE.Vector3(...p);
 const joint = (parent, child, type, axis, xyz = [0, 0, 1]) => ({ parent, child, type, axis, origin: { xyz, rpy: [0, 0, 0] } });
@@ -56,4 +56,29 @@ test('what can be lined up how', () => {
   assert.equal(relations(hole, WORLD.z).touch, 'In line');
   assert.equal(relations(hole, WORLD.xy).touch, 'On the plane');
   assert.equal(relations(WORLD.x, WORLD.xy).parallel, 'Parallel');
+});
+
+test('one of the two picks can be replaced, or unpicked', () => {
+  const align = new Align({ scene: { add() {} } });
+  const [a, b, c] = ['a', 'b', 'c'].map((key) => ({ ...point('hand', v()), key }));
+  const keys = () => align.picks.map((f) => f.key).join('');
+  align.find = () => align.next;
+  const click = (f) => align.click((align.next = f));
+  click(a);
+  click(b);
+  align.replace(0);
+  assert.ok(align.offersWorld);
+  click(c);
+  assert.equal(keys(), 'cb');
+  click(a); // nothing to replace any more: a new start
+  click(b);
+  click(a); // again
+  assert.equal(keys(), 'b');
+  align.replace(0);
+  assert.ok(!align.offersWorld); // the world is only to line a part up with
+  align.replace(0);
+  assert.equal(align.replacing, null);
+  align.pickWorld('xy');
+  align.unpick(0);
+  assert.ok(!align.offersWorld);
 });

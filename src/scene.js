@@ -110,7 +110,7 @@ export class Scene {
       for (const e of view.meshErrors) this.errors.push(e.error);
       view.nodes = [...view.links].map(([name, l]) => ({ name, meshes: l.visual, anchor: l.obj }));
       view.nodes.push({ name: id, meshes: view.root, anchor: view.root });
-      // Links are coloured here, by part, rather than by RobotView's own hover colour.
+      // Links are colored here, by part, rather than by RobotView's own hover color.
       const highlight = view.highlight.bind(view);
       view.highlight = (pick) => highlight(pick?.kind === 'link' ? null : pick);
       view.applyOpacity = () => {}; // see-through parts are done here too (paint), and it would undo them
@@ -313,7 +313,7 @@ export class Scene {
 
   // ---- joints --------------------------------------------------------------------------------------
 
-  /** Degrees (or metres for sliding joints), for every robot with a joint called that. Only joints whose wanted value changed move, so dragged ones stay. */
+  /** Degrees (or meters for sliding joints), for every robot with a joint called that. Only joints whose wanted value changed move, so dragged ones stay. */
   setJoints(wanted) {
     const names = new Set([...Object.keys(this.wantedJoints), ...Object.keys(wanted)]);
     for (const name of names) {
@@ -398,7 +398,7 @@ function paint(mesh, { color, opacity, visible, highlight, faded }) {
     if (m.isLineMaterial) m.linewidth = base.linewidth * (highlight ? 2 : 1);
     const alpha = Math.min(opacity ?? base.opacity, faded ? FADED : 1);
     const transparent = base.transparent || alpha < 0.999;
-    // Textures and vertex colours would tint the part's colour.
+    // Textures and vertex colors would tint the part's color.
     const map = tint === null ? base.map : null;
     const vertexColors = tint === null && base.vertexColors;
     if (m.map !== map || m.vertexColors !== vertexColors || m.transparent !== transparent) m.needsUpdate = true;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { MOVABLE_TYPES } from '../urdf/parser.js';
 import { distinctColors } from './colors.js';
+import { showDensity } from './density.js';
 import { formatMass, linkInertias, linkMasses, massColors } from './masses.js';
 import {
   createConnection,
@@ -14,6 +15,7 @@ import {
 } from './markers.js';
 
 const DEFAULT_VISUAL_RGBA = [0.78, 0.78, 0.78, 1];
+const WIRE_COLOR = 0x6b7683;
 const HOVER_EMISSIVE = new THREE.Color(0x5a1212);
 
 export const DEFAULT_DISPLAY = {
@@ -25,9 +27,12 @@ export const DEFAULT_DISPLAY = {
   softLimits: true, // the safety controller's, on the limit markers
   names: false,
   connections: false, // lines between the frames
-  partColors: false, // every part in a colour of its own (partColors), instead of the file's
-  masses: false, // each part's mass at its centre of mass, and in its colour (masses.js)
+  partColors: false, // every part in a color of its own (partColors), instead of the file's
+  masses: false, // each part's mass at its center of mass, and in its color (masses.js)
   inertias: false, // a solid box for each part that's as hard to turn as it is (masses.js)
+  density: false, // a heat map of how tightly packed the triangles are, in place of the materials (density.js)
+  heatKeep: { from: 0, to: 1, rest: 0 }, // which colors of it are drawn, and how much of the others
+  wire: 'off', // the edges of the triangles: 'plain', or 'colors' for those the surface would have
   opacity: 1,
   markerScale: 1,
 };
@@ -55,7 +60,7 @@ export function softLimits(j) {
   return (MOVABLE_TYPES.has(j.type) && j.safety?.soft) || null;
 }
 
-/** Centre-of-mass marker: the classic black/white quartered ball. */
+/** Center-of-mass marker: the classic black/white quartered ball. */
 function createComMarker(size) {
   const g = new THREE.Group();
   const r = size * 0.45;
@@ -137,10 +142,11 @@ export class RobotView {
     this.xrayed = new Set();
     this.masses = null; // see linkMasses, while display.masses is on
     this.inertias = null; // see linkInertias, while display.inertias is on
+    this.heat = null; // see showDensity, while display.density is on
     this.clashing = null; // names of the links that collide, which are see-through
     this.comMarker = null;
     this.links = new Map();
-    // Part name -> colour, for display.partColors. Links with nothing to see have none.
+    // Part name -> color, for display.partColors. Links with nothing to see have none.
     this.partColors = distinctColors([...model.links].filter(([, l]) => l.visuals.length).map(([name]) => name));
     this.joints = new Map();
     this.values = new Map(); // independent joint name -> value
@@ -155,7 +161,7 @@ export class RobotView {
       depthWrite: false,
       roughness: 0.8,
     });
-    this.flatCollisionMaterial = Object.assign(this.collisionMaterial.clone(), { flatShading: true, color: this.collisionMaterial.color }); // changes colour along
+    this.flatCollisionMaterial = Object.assign(this.collisionMaterial.clone(), { flatShading: true, color: this.collisionMaterial.color }); // changes color along
 
     const pending = [];
     this.build(pending);
@@ -169,6 +175,7 @@ export class RobotView {
       this.baseSize = this.computeBaseSize();
       this.clearMasses();
       this.clearInertias();
+      this.clearDensity();
       this.rebuildMarkers();
       this.applyDisplay();
       this.onUpdate();
@@ -253,7 +260,7 @@ export class RobotView {
         const holder = new THREE.Group();
         holder.scale.set(...geo.scale);
         g.add(holder);
-        this.attachMesh(holder, geo.filename, mat, kind, !!el.material?.color, pending);
+        this.attachMesh(holder, geo.filename, mat, kind, el.material, pending);
         return g;
       }
     }
@@ -276,7 +283,8 @@ export class RobotView {
     return mat;
   }
 
-  attachMesh(holder, filename, mat, kind, hasUrdfColor, pending) {
+  /** A mesh file's own colors go before the URDF's (exporters write white there), unless the material says `recolored`. */
+  attachMesh(holder, filename, mat, kind, material, pending) {
     const entry = this.meshLib.get(filename);
     const fill = () => {
       if (this.disposed) return;
@@ -287,7 +295,7 @@ export class RobotView {
       const v = entry.value;
       let obj;
       if (v.kind === 'geometry') {
-        if (v.geometry.hasColors && !hasUrdfColor && kind === 'visual') {
+        if (v.geometry.hasColors && !material?.color && kind === 'visual') {
           mat.vertexColors = true;
           mat.color.set(0xffffff);
         }
@@ -297,7 +305,7 @@ export class RobotView {
         obj = v.object.clone(true);
         obj.traverse((o) => {
           if (!o.isMesh) return;
-          if (kind === 'visual' && v.ownMaterials) {
+          if (kind === 'visual' && v.ownMaterials && !material?.recolored) {
             const cloneMat = (src) => {
               const c = src.clone();
               c.userData.baseOpacity = src.opacity;
@@ -553,8 +561,31 @@ export class RobotView {
     }
   }
 
+  clearDensity() {
+    this.heat?.remove();
+    this.heat = null;
+  }
+
+  showDensity() {
+    const on = this.display.density && this.display.wire !== 'plain';
+    this.heat?.keep(this.display.heatKeep);
+    if (on === !!this.heat) return;
+    const lit = this.highlighted;
+    this.highlight(null); // that's in the materials
+    this.clearDensity();
+    if (on) {
+      const meshes = [];
+      const size = this.visualBounds().getSize(new THREE.Vector3());
+      for (const l of this.links.values()) l.visual.traverse((o) => o.isMesh && meshes.push(o));
+      this.heat = showDensity(meshes, Math.max(size.x, size.y, size.z));
+      this.heat.keep(this.display.heatKeep);
+    }
+    this.highlight(lit);
+  }
+
   applyDisplay() {
     const d = this.display;
+    this.showDensity();
     this.showMasses();
     this.showInertias();
     const pin = this.pin;
@@ -574,19 +605,21 @@ export class RobotView {
     for (const l of this.links.values()) this.applyPartColors(l.visual);
   }
 
-  /** The part's own colour (display.partColors) or its mass's, or back to what the file says. */
+  /** As wires or not, and the part's own color (display.partColors) or its mass's, or back to what the file says. */
   applyPartColors(root) {
     root.traverse((o) => {
       if (!o.isMesh) return;
       const colors = this.display.masses ? this.massColors : this.display.partColors ? this.partColors : null;
-      const want = colors?.get(partOf(o)) ?? null;
+      const want = this.display.wire === 'plain' ? WIRE_COLOR : colors?.get(partOf(o)) ?? null;
+      const wire = this.display.wire !== 'off';
       for (const m of [o.material].flat()) {
+        if (m.wireframe !== wire) Object.assign(m, { wireframe: wire, needsUpdate: true });
         if ((m.userData.partColor ?? null) === want || !m.color) continue;
         const base = (m.userData.baseLook ??= { color: m.color.clone(), map: m.map, vertexColors: m.vertexColors });
         m.userData.partColor = want;
         if (want) m.color.set(want);
         else m.color.copy(base.color);
-        // Textures and vertex colours would tint it.
+        // Textures and vertex colors would tint it.
         if (base.map) m.map = want ? null : base.map;
         m.vertexColors = !want && base.vertexColors;
         m.needsUpdate = true;
@@ -813,6 +846,7 @@ export class RobotView {
 
   dispose() {
     this.disposed = true;
+    this.clearDensity();
     this.clearMasses();
     this.root.removeFromParent();
     for (const l of this.links.values()) l.label.removeFromParent();

@@ -38,7 +38,7 @@ export function coarsen(geometry, cell) {
   return coarse;
 }
 
-/** Calls draw() with simpler meshes in the scene, which has its own back afterwards. size: how big what's shown is. */
+/** Calls draw() with simpler meshes in the scene, which has its own back afterward. size: how big what's shown is. */
 export function drawCoarse(scene, size, draw) {
   const swapped = [];
   scene.traverseVisible((o) => {

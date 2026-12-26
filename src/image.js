@@ -42,7 +42,7 @@ class DotImage extends LinkedView {
       picture.show(config.view, false);
       this.relink();
       if (config.inspect) this.note.textContent = 'inspect: point at the picture, click to mark points';
-      dispatchEvent(new Event('resize')); // its height is known now: reveal.js centres the slide again
+      dispatchEvent(new Event('resize')); // its height is known now: reveal.js centers the slide again
     } catch (err) {
       this.fail([`${src || 'dot-image needs a src'}: ${err.message}`]);
     }

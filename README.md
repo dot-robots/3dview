@@ -35,7 +35,7 @@ serve them over http.
 URDF, STEP, IGES, BREP, STL, OBJ (with its .mtl), GLB/glTF, DAE, PLY and 3MF. A `src` can also be the 3D file itself.
 
 Paths are relative to the YAML file. Z is up; glTF files, and DAE files that say so, are Y-up and are turned.
-For others, set `up: y`. Coordinates are in the file's own units: metres for URDF and glTF, millimetres for STEP.
+For others, set `up: y`. Coordinates are in the file's own units: meters for URDF and glTF, millimeters for STEP.
 
 ## The YAML file
 
@@ -53,7 +53,7 @@ view: iso                # front, back, left, right, top, bottom
                          # {from: [x, y, z], to: [x, y, z]}: camera position, and what it looks at
                          # {from: top, fit: gripper, zoom: 1.5}: a side, a part to fill the view with
 perspective: true        # false: no perspective, so with view: top it's a plan from straight above
-joints: {elbow: 45}      # degrees, or metres for sliding joints; for every robot that has it
+joints: {elbow: 45}      # degrees, or meters for sliding joints; for every robot that has it
 drag: true               # joints can be dragged
 show: [joints, frames]   # for robots: joints, limits, frames, names, collision, connections (lines between frames)
 inspect: false           # true: shows part names, coordinates and camera views to copy into this file
@@ -61,7 +61,7 @@ inspect: false           # true: shows part names, coordinates and camera views 
 parts:
   gripper:                     # the name to use in links
     match: [hand, finger_*]    # names in the model; * is anything. Default: the name above
-    color: red                 # red, green, blue, orange, amber, purple, teal and gray are the theme's; or any CSS colour
+    color: red                 # red, green, blue, orange, amber, purple, teal and gray are the theme's; or any CSS color
     opacity: 1
     visible: true
     label: Gripper
@@ -95,7 +95,7 @@ models:
   table: {src: table.step, position: [0, 0, -0.5], rotation: [0, 0, 90], scale: 0.001, up: z}
 ```
 
-**Colour from the text:** give the word a colour, and a part takes it:
+**Color from the text:** give the word a color, and a part takes it:
 `[the arm](3d:arm) <!-- .element: style="color: teal" -->`
 
 **From JavaScript** (a deck's `deck.js`): `document.querySelector('dot-3dview').hover('gripper')`, and `hover(null)` to end it.
@@ -142,7 +142,9 @@ Coordinates are pixels, or an SVG's viewBox units, from the top left.
 - `src/engine.js`: that engine for apps with their own page, built to `dist-engine/engine.js`. The urdf-editor is made with it
 - `src/viewer/collisions.js`: where a robot's parts overlap, with [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh)
   and [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg). Only apps use it so far
-- `src/viewer/measure.js` and `features.js`: distances between faces, edges, corners and round holes
+- `src/viewer/measure.js` and `features.js`: distances between faces, edges, corners and round holes.
+  `world.js`: the world's axes and planes, to pick those too; `face-view.js`, `orbit.js`: looking square at a face
+- `src/viewer/mesh-info.js`, `frames.js`: how heavy the mesh files are, and how quickly it all draws
 - `src/viewer/masses.js`: what parts weigh, and whether that fits their size; `section.js`: a cut through the robot
 - `src/config.js`: reads and checks the YAML
 - `src/scene.js`: models, parts, shapes, labels
@@ -151,4 +153,4 @@ Coordinates are pixels, or an SVG's viewBox units, from the top left.
 - `src/linked.js`: the linked words, for both
 
 Only views on screen are running. STEP, IGES and BREP are read by [occt-import-js](https://github.com/kovacsv/occt-import-js)
-(LGPL-2.1, unmodified, licences in `dist/occt/`).
+(LGPL-2.1, unmodified, licenses in `dist/occt/`).

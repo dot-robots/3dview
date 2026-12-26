@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { cadMesh, weld } from '../src/viewer/meshes.js';
 import { coarsen } from '../src/viewer/coarse.js';
 
-test('faces of a CAD part with the same colour are drawn together', () => {
+test('faces of a CAD part with the same color are drawn together', () => {
   const [red, blue] = [[1, 0, 0], [0, 0, 1]];
   const mesh = cadMesh({
     name: 'plate', color: blue, attributes: { position: { array: Array(36).fill(0) } }, index: { array: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },

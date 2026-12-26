@@ -7,7 +7,12 @@ export { NAVIGATION } from './viewer/navigation.js';
 export { SectionView } from './viewer/section.js';
 export { Measure } from './viewer/measure.js';
 export { Align } from './viewer/align.js';
-export { boxInertia, formatMass, linkMasses } from './viewer/masses.js';
+export { HEAT_COLORS } from './viewer/density.js';
+export { BARELY, HiddenFaces } from './viewer/hidden.js';
+export { FaceView } from './viewer/face-view.js';
+export { boxInertia, formatMass, linkMasses, setMassFormat } from './viewer/masses.js';
+export { loadedColors, robotMeshes } from './viewer/mesh-info.js';
 export { MeshLibrary } from './viewer/meshes.js';
 export { setMarkerInk } from './viewer/markers.js';
 export { parseURDF, MOVABLE_TYPES } from './urdf/parser.js';
+export { load as parseYAML } from 'js-yaml'; // for the settings files of those apps

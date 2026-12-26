@@ -1,7 +1,9 @@
 // A cut through the robot: everything on one side of a plane is left out, and what's cut is filled in.
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { faceOf } from './features.js';
 import { volumeOf } from './masses.js';
+import { COLORS, onTop } from './picker.js';
 import { isShown } from './viewer.js';
 
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
@@ -20,7 +22,7 @@ function reachOf(box, direction) {
 
 /**
  * Clicking a face puts the plane on it, and the plane can be dragged. onChange({ axis, at, flip }): it was. It snaps to where the links' frames are, and to the world's origin.
- * format(metres) writes a length on its label.
+ * format(meters) writes a length on its label.
  */
 export class SectionView {
   constructor(viewer, { onChange = () => {}, format = (v) => `${(v * 1000).toFixed(1)} mm` } = {}) {
@@ -44,17 +46,24 @@ export class SectionView {
     el.className = 'label3d label3d--section';
     el.appendChild(document.createElement('span'));
     this.label = new CSS2DObject(el);
+    this.face = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ ...onTop, color: COLORS.hover, opacity: 0.5, side: THREE.DoubleSide }));
+    this.face.raycast = () => {};
+    this.face.frustumCulled = false;
+    this.face.renderOrder = 24;
+    this.face.visible = false;
+    viewer.scene.add(this.face);
     this.sheet.visible = this.label.visible = false;
     viewer.scene.add(this.sheet, this.label);
   }
 
-  /** axis: 'x', 'y', 'z' or a unit vector [x, y, z]; at: metres along it; flip: leave out the lower side instead. null: no cut. */
+  /** axis: 'x', 'y', 'z' or a unit vector [x, y, z]; at: meters along it; flip: leave out the lower side instead. null: no cut. */
   set(cut) {
     const was = this.on;
     this.on = !!cut;
     this.at = cut && { ...cut };
     this.normal = cut && normalOf(cut.axis);
     this.sheet.visible = this.on;
+    this.face.visible = false;
     if (this.on !== was) this.viewer.setHandle(cut ? this : null);
     this.viewer.cut = cut ? this.plane : null; // what's cut off can't be clicked
     if (cut) {
@@ -72,10 +81,24 @@ export class SectionView {
     this.viewer.setRay(x, y);
     const { ray } = this.viewer.raycaster;
     const [hit] = this.viewer.raycaster.intersectObject(this.sheet, false);
-    const over = !!hit && !(pick && pick.distance < hit.distance - this.viewer.metresPerPixel(hit.point));
+    const over = !!hit && !(pick && pick.distance < hit.distance - this.viewer.metersPerPixel(hit.point));
     this.sheet.material.opacity = over ? 0.18 : 0.08;
     this.grabbed = over ? { point: hit.point, toward: Math.sign(ray.direction.dot(this.normal)) || 1 } : null;
+    this.showFace(!this.viewer.tool && this.isFace(ray, pick) ? pick : null); // also through the plane: a click goes to the face, dragging moves the plane
     return over;
+  }
+
+  leave() {
+    this.showFace(null);
+  }
+
+  /** Light up the face a click would put the plane on. */
+  showFace(pick) {
+    this.face.visible = !!pick;
+    if (!pick) return;
+    this.face.geometry.dispose();
+    this.lit = pick.object;
+    this.face.geometry = new THREE.BufferGeometry().setFromPoints(faceOf(pick.object.geometry, pick.faceIndex));
   }
 
   /** Put the plane on the face that was clicked. @returns false if this click isn't about that */
@@ -83,8 +106,7 @@ export class SectionView {
     if (pick?.kind !== 'link' || pick.faceIndex === undefined) return false;
     this.viewer.setRay(x, y);
     const { ray } = this.viewer.raycaster;
-    const cutAt = ray.intersectPlane(this.plane, new THREE.Vector3());
-    if (cutAt && cutAt.distanceTo(ray.origin) < pick.distance && this.isFilled(cutAt, ray)) return true; // the cut itself: it's there already
+    if (!this.isFace(ray, pick)) return true; // the cut itself: it's there already
     const { index, attributes: { position } } = pick.object.geometry;
     const [a, b, c] = [0, 1, 2].map((i) => {
       const at = pick.faceIndex * 3 + i;
@@ -92,12 +114,19 @@ export class SectionView {
     });
     const normal = b.sub(a).cross(c.sub(a)).normalize();
     if (!normal.lengthSq()) return true;
-    if (normal.dot(ray.direction) > 0) normal.negate(); // towards the camera, so dragging it in cuts into the part
+    if (normal.dot(ray.direction) > 0) normal.negate(); // toward the camera, so dragging it in cuts into the part
     const along = Object.keys(AXES).find((k) => Math.abs(normal[k]) > 1 - 1e-6);
     const axis = along || normal.toArray();
     this.set({ axis, at: normalOf(axis).dot(pick.point), flip: !!along && normal[along] < 0 });
     this.onChange(this.at);
     return true;
+  }
+
+  /** Is a face under the pointer, and not the filled cut in front of it? */
+  isFace(ray, pick) {
+    if (pick?.kind !== 'link' || pick.faceIndex === undefined) return false;
+    const cutAt = ray.intersectPlane(this.plane, new THREE.Vector3());
+    return !(cutAt && cutAt.distanceTo(ray.origin) < pick.distance && this.isFilled(cutAt, ray));
   }
 
   /** Is this point of the plane inside a part, so on a filled cut? */
@@ -117,6 +146,7 @@ export class SectionView {
   }
 
   start(x, y) {
+    this.showFace(null);
     Object.assign(this.grabbed, { x, y, at: this.at.at });
   }
 
@@ -127,7 +157,7 @@ export class SectionView {
     const { ray } = viewer.raycaster;
     const n = ray.direction.clone().addScaledVector(normal, -ray.direction.dot(normal));
     const straight = Math.abs(viewer.camera.getWorldDirection(new THREE.Vector3()).dot(normal)) > 0.96; // within 16°: too little to go by on the screen
-    const scale = viewer.metresPerPixel(grabbed.point);
+    const scale = viewer.metersPerPixel(grabbed.point);
     let by;
     if (!straight && n.lengthSq() > 1e-4) {
       const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), grabbed.point), new THREE.Vector3());
@@ -234,6 +264,7 @@ export class SectionView {
     if (this.view !== this.viewer.robot || this.parts.some(({ mesh }) => [mesh.material].flat()[0].clippingPlanes?.[0] !== this.plane)) this.refresh();
     if (!this.view) return;
     this.view.root.updateWorldMatrix(true, true);
+    if (this.face.visible) this.lit.matrixWorld.decompose(this.face.position, this.face.quaternion, this.face.scale);
     const box = this.bounds();
     if (box.isEmpty()) return;
     const center = this.plane.projectPoint(box.getCenter(new THREE.Vector3()), new THREE.Vector3());

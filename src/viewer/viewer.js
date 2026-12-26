@@ -8,6 +8,8 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { createFrameTriad } from './markers.js';
 import { NAVIGATION, dragAction } from './navigation.js';
+import { FrameLog } from './frames.js';
+import { around, viewFrom } from './orbit.js';
 import { ViewAxes } from './view-axes.js';
 import { drawCoarse } from './coarse.js';
 import { lookOf } from './look.js';
@@ -117,7 +119,7 @@ export class Viewer {
     );
     this.shadowCatcher.receiveShadow = true;
     // See-through except for shadows, so it mustn't hide what's just under it (a floor tag measured
-    // a few millimetres low, say).
+    // a few millimeters low, say).
     this.shadowCatcher.material.depthWrite = false;
     this.scene.add(this.shadowCatcher);
 
@@ -170,6 +172,7 @@ export class Viewer {
       if (this.drag) return;
       this.pointer = null;
       this.overHandle = false;
+      this.handle?.leave?.();
       this.tool?.hover(null);
       this.setHovered(null);
     });
@@ -177,7 +180,9 @@ export class Viewer {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
-    this.renderer.setAnimationLoop(() => this.render(false));
+    this.frameLog = null; // see measureFrames
+    this.nonStop = false; // true: draw all the time, at full detail
+    this.renderer.setAnimationLoop(() => this.render(this.nonStop));
   }
 
   /** Whose mouse controls to use: a key of NAVIGATION. */
@@ -212,9 +217,9 @@ export class Viewer {
    * The world's x, y and z as this camera sees them, in a corner. It can be dragged elsewhere.
    * at: [0, 0] is the top left of the view, [1, 1] the bottom right. onMove(at) when it was dragged.
    */
-  setViewAxes({ visible, at = [1, 1], onMove }) {
+  setViewAxes({ visible, at = [1, 1], below, onMove }) {
     this.viewAxes?.dispose();
-    this.viewAxes = visible ? new ViewAxes(this.container, { at, onMove }) : null;
+    this.viewAxes = visible ? new ViewAxes(this.container, { at, below, onMove }) : null;
   }
 
   /** An empty group in the world, to put a robot's root in. */
@@ -242,7 +247,7 @@ export class Viewer {
     return this.robots[0] || null;
   }
 
-  /** Axes at the world origin, labelled with the fixed frame names (they're all the same place). */
+  /** Axes at the world origin, labeled with the fixed frame names (they're all the same place). */
   setWorldFrame({ visible, names = [], markerScale = 1 }) {
     this.worldFrame.visible = this.worldLabel.visible = !!visible;
     this.worldLabel.element.firstChild.textContent = names.length ? names.join(' · ') : 'world';
@@ -415,6 +420,15 @@ export class Viewer {
     this.flyTo(position, target, animate);
   }
 
+  /** Look from a direction ([1, 0, 0]: from +x), at `target` from as far as now, or else at all of the robots. */
+  lookFrom(dir, target = null) {
+    const from = viewFrom(dir);
+    const box = target ? null : this.sceneBounds();
+    if (box?.isEmpty()) return;
+    const view = box ? this.fitView(box, from) : { target, position: from.multiplyScalar(this.camera.position.distanceTo(this.controls.target)).add(target) };
+    this.flyTo(view.position, view.target, true);
+  }
+
   /** Where to put the camera to see all of `box` from direction `dir`. */
   fitView(box, dir = [1.15, 0.85, 0.75], zoom = 1) {
     const center = box.getCenter(new THREE.Vector3());
@@ -460,12 +474,12 @@ export class Viewer {
     }
     const t0 = performance.now();
     const fromT = this.controls.target.clone();
-    const fromP = this.camera.position.clone();
+    const [fromP, toP] = [this.camera.position.clone().sub(fromT), position.clone().sub(target)];
     this.cameraTween = (now) => {
       const t = Math.min(1, (now - t0) / 450);
       const k = 1 - (1 - t) ** 3;
       this.controls.target.lerpVectors(fromT, target, k);
-      this.camera.position.lerpVectors(fromP, position, k);
+      this.camera.position.copy(around(fromP, toP, k)).add(this.controls.target);
       if (t >= 1) this.cameraTween = null;
     };
   }
@@ -494,6 +508,18 @@ export class Viewer {
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Keep how long each frame takes, in this.frameLog. */
+  measureFrames(on) {
+    this.frameLog = on ? new FrameLog() : null;
+  }
+
+  /** The graphics card, as the browser names it. */
+  get graphics() {
+    const gl = this.renderer.getContext();
+    const more = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(gl.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
   }
 
   /** Draw the next frame even if nothing seems to have changed. */
@@ -546,6 +572,8 @@ export class Viewer {
     if (this.coarse) drawCoarse(this.scene, this.sceneSize, draw);
     else draw();
     this.labels.render(this.scene, camera);
+    const { calls, triangles } = this.renderer.info.render;
+    this.frameLog?.add({ at: now, ms: performance.now() - now, calls, triangles, coarse: this.coarse });
   }
 
   /** Keep near/far proportional to the viewing distance (small robots and big maps). */
@@ -886,7 +914,7 @@ export class Viewer {
   }
 
   /** How much of the world a pixel covers at `p`. */
-  metresPerPixel(p) {
+  metersPerPixel(p) {
     const deep = this.camera.position.distanceTo(this.flat ? this.controls.target : p);
     return (2 * deep * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))) / this.renderer.domElement.clientHeight;
   }

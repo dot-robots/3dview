@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { MOVABLE_TYPES } from '../urdf/parser.js';
 import { distinctColors } from './colors.js';
-import { formatMass, linkMasses, massColors } from './masses.js';
+import { formatMass, linkInertias, linkMasses, massColors } from './masses.js';
 import {
   createConnection,
   createFrameTriad,
@@ -27,6 +27,7 @@ export const DEFAULT_DISPLAY = {
   connections: false, // lines between the frames
   partColors: false, // every part in a colour of its own (partColors), instead of the file's
   masses: false, // each part's mass at its centre of mass, and in its colour (masses.js)
+  inertias: false, // a solid box for each part that's as hard to turn as it is (masses.js)
   opacity: 1,
   markerScale: 1,
 };
@@ -71,6 +72,23 @@ function createComMarker(size) {
   ring.renderOrder = 12;
   g.add(ring);
   return g;
+}
+
+/** The solid box with a link's mass and inertia, where those are. Null if there's none. */
+function createInertiaBox({ size, axes, problem }, origin) {
+  if (!size) return null;
+  const color = problem ? 0xe0a100 : 0x2f6fd0;
+  const geometry = new THREE.BoxGeometry(...size.map((v) => Math.max(v, 1e-4)));
+  const onTop = { color, depthTest: false, transparent: true };
+  const box = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ ...onTop, opacity: 0.22 }));
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial(onTop));
+  box.renderOrder = 11;
+  edges.renderOrder = 11.5;
+  for (const o of [box, edges]) o.userData.ownGeometry = true;
+  const g = new THREE.Group();
+  applyOrigin(g, origin);
+  g.quaternion.multiply(new THREE.Quaternion().setFromRotationMatrix(axes));
+  return g.add(box, edges);
 }
 
 /** The link a mesh belongs to. */
@@ -118,6 +136,7 @@ export class RobotView {
     this.pin = { joint: null, frame: null, collision: null }; // what the editor cursor is on
     this.xrayed = new Set();
     this.masses = null; // see linkMasses, while display.masses is on
+    this.inertias = null; // see linkInertias, while display.inertias is on
     this.clashing = null; // names of the links that collide, which are see-through
     this.comMarker = null;
     this.links = new Map();
@@ -136,6 +155,7 @@ export class RobotView {
       depthWrite: false,
       roughness: 0.8,
     });
+    this.flatCollisionMaterial = Object.assign(this.collisionMaterial.clone(), { flatShading: true, color: this.collisionMaterial.color }); // changes colour along
 
     const pending = [];
     this.build(pending);
@@ -148,6 +168,7 @@ export class RobotView {
       this.localBox = null;
       this.baseSize = this.computeBaseSize();
       this.clearMasses();
+      this.clearInertias();
       this.rebuildMarkers();
       this.applyDisplay();
       this.onUpdate();
@@ -270,7 +291,8 @@ export class RobotView {
           mat.vertexColors = true;
           mat.color.set(0xffffff);
         }
-        obj = new THREE.Mesh(v.geometry, mat);
+        if (v.flat && kind === 'visual') mat.flatShading = true;
+        obj = new THREE.Mesh(v.geometry, v.flat && kind === 'collision' ? this.flatCollisionMaterial : mat);
       } else {
         obj = v.object.clone(true);
         obj.traverse((o) => {
@@ -509,9 +531,32 @@ export class RobotView {
     }
   }
 
+  clearInertias() {
+    for (const l of this.links.values()) {
+      if (!l.inertia) continue;
+      l.inertia.removeFromParent();
+      disposeTree(l.inertia);
+      l.inertia = null;
+    }
+    this.inertias = null;
+  }
+
+  showInertias() {
+    if (this.display.inertias === !!this.inertias) return;
+    this.clearInertias();
+    if (!this.display.inertias) return;
+    this.inertias = linkInertias(this);
+    for (const [name, inertia] of this.inertias) {
+      const l = this.links.get(name);
+      l.inertia = createInertiaBox(inertia, l.data.inertial?.origin);
+      if (l.inertia) l.obj.add(l.inertia);
+    }
+  }
+
   applyDisplay() {
     const d = this.display;
     this.showMasses();
+    this.showInertias();
     const pin = this.pin;
     for (const [name, l] of this.links) {
       l.visual.visible = d.links;

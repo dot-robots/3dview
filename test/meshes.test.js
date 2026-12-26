@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cadMesh } from '../src/viewer/meshes.js';
+import * as THREE from 'three';
+import { cadMesh, weld } from '../src/viewer/meshes.js';
+import { coarsen } from '../src/viewer/coarse.js';
 
 test('faces of a CAD part with the same colour are drawn together', () => {
   const [red, blue] = [[1, 0, 0], [0, 0, 1]];
@@ -11,4 +13,24 @@ test('faces of a CAD part with the same colour are drawn together', () => {
   assert.deepEqual([...mesh.geometry.index.array], [0, 1, 2, 9, 10, 11, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual(mesh.geometry.groups, [{ start: 0, count: 6, materialIndex: 0 }, { start: 6, count: 6, materialIndex: 1 }]);
   assert.deepEqual(mesh.material.map((m) => m.color.getHexString()), ['ff0000', '0000ff']);
+});
+
+test('corners that are the same are shared, and nothing else changes', () => {
+  const box = new THREE.BoxGeometry(1, 2, 3).toNonIndexed();
+  const before = [...box.attributes.position.array];
+  weld(box);
+  assert.equal(box.attributes.position.count, 24); // a box has 8 corners with 3 normals each
+  assert.deepEqual([...box.toNonIndexed().attributes.position.array], before.map((v) => v + 0));
+  const bare = new THREE.BoxGeometry(1, 2, 3).toNonIndexed();
+  for (const name of ['normal', 'uv']) bare.deleteAttribute(name);
+  assert.equal(weld(bare).attributes.position.count, 8);
+});
+
+test('a simpler version of a detailed mesh, with the same corners', () => {
+  const ball = weld(new THREE.SphereGeometry(1, 200, 200).toNonIndexed());
+  const coarse = coarsen(ball, 0.125);
+  assert.equal(coarse.attributes.position, ball.attributes.position);
+  assert.ok(coarse.index.count < ball.index.count / 10 && coarse.index.count > 1000, `${coarse.index.count}`);
+  assert.equal(coarsen(ball, 0.125), coarse);
+  assert.equal(coarsen(ball, 0.001), null); // it would save nothing
 });

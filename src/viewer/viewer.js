@@ -9,8 +9,14 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { createFrameTriad } from './markers.js';
 import { NAVIGATION, dragAction } from './navigation.js';
 import { ViewAxes } from './view-axes.js';
+import { drawCoarse } from './coarse.js';
+import { lookOf } from './look.js';
+import './bvh.js';
 
 const _v = new THREE.Vector3();
+const REDRAW = 2000; // ms: drawn again after this anyway, in case a change was missed
+const SLOW = 40; // ms per frame while something moves: from here on big meshes are drawn simpler until it's still
+const STILL = 150; // ms
 
 const MOUSE = { orbit: THREE.MOUSE.ROTATE, pan: THREE.MOUSE.PAN, zoom: THREE.MOUSE.DOLLY };
 
@@ -49,6 +55,12 @@ export class Viewer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // see render
+    this.look = null; // what was drawn last (lookOf)
+    this.slowFrames = 0; // in a row; from 3 on it's too slow for all the detail
+    this.coarse = false; // the last frame was a simpler one
+    this.shadowsOf = null; // what the shadows were drawn from (lookOf)
+    this.coarseShadows = false;
     container.appendChild(this.renderer.domElement);
     // Shrunk to a small picture (setInset): a double-click on it gives the 3D view the room back,
     // before anything else hears of the double-click (editing the robot under it, in Live).
@@ -165,7 +177,7 @@ export class Viewer {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
-    this.renderer.setAnimationLoop(() => this.render());
+    this.renderer.setAnimationLoop(() => this.render(false));
   }
 
   /** Whose mouse controls to use: a key of NAVIGATION. */
@@ -215,6 +227,7 @@ export class Viewer {
 
   /** The robots that are shown (and can be hovered/dragged). */
   setRobots(views) {
+    this.slowFrames = 0; // these may be quick enough
     this.robots = views;
     if (this.hovered && !views.includes(this.hovered.robot)) {
       this.hovered.robot?.highlight(null);
@@ -477,12 +490,19 @@ export class Viewer {
     const { width: w, height: h } = this.inset || { width: this.container.clientWidth, height: this.container.clientHeight };
     if (!w || !h) return;
     this.renderer.setSize(w, h);
+    this.redraw();
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
-  render() {
+  /** Draw the next frame even if nothing seems to have changed. */
+  redraw() {
+    this.look = null;
+  }
+
+  /** always: also if it looks the same as what's there already. */
+  render(always = true) {
     const now = performance.now();
     if (this.cameraTween) this.cameraTween(now);
     this.controls.update();
@@ -504,7 +524,27 @@ export class Viewer {
     this.tool?.update();
     this.viewAxes?.update(this.camera);
     const camera = this.viewCamera;
-    this.renderer.render(this.scene, camera);
+    this.scene.updateMatrixWorld();
+    camera.updateMatrixWorld();
+    const look = lookOf(this.scene, camera, this.key);
+    const same = look.all === this.look?.all && look.shadows === this.look.shadows;
+    if (!same) {
+      if (this.slowFrames < 3) this.slowFrames = this.movedLast && now - this.movedAt > SLOW ? this.slowFrames + 1 : 0;
+      this.movedAt = now;
+    }
+    this.movedLast = !same;
+    if (!always && same && now - this.drawnAt < (this.slowFrames >= 3 ? REDRAW * 5 : REDRAW) && !(this.coarse && now - this.movedAt > STILL)) return;
+    this.look = look;
+    this.drawnAt = now;
+    this.coarse = !always && !same && this.slowFrames >= 3;
+    if (look.shadows !== this.shadowsOf || (this.coarseShadows && !this.coarse)) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowsOf = look.shadows;
+      this.coarseShadows = this.coarse;
+    }
+    const draw = () => this.renderer.render(this.scene, camera);
+    if (this.coarse) drawCoarse(this.scene, this.sceneSize, draw);
+    else draw();
     this.labels.render(this.scene, camera);
   }
 
@@ -541,12 +581,13 @@ export class Viewer {
   }
 
   pickRobot(robot) {
-    const hits = this.raycaster.intersectObject(robot.root, true);
+    const shown = [];
+    robot.root.traverseVisible((o) => shown.push(o));
+    const hits = this.raycaster.intersectObjects(shown, false);
     let visual = null;
     let collision = null;
     let marker = null;
     for (const h of hits) {
-      if (!isShown(h.object)) continue;
       const pick = pickOf(h.object);
       if (!pick) continue;
       if (this.cut && pick.kind === 'link' && this.cut.distanceToPoint(h.point) < 0) continue;

@@ -84,7 +84,7 @@ class Dot3DView extends LinkedView {
       const resized = size !== (size = `${canvas.width} ${canvas.height}`); // which empties it
       if (!resized && now > this.awake && !viewer.cameraTween && !this.scene?.jointTargets.size && now - last < 250) return;
       last = now;
-      viewer.render();
+      viewer.render(false);
     });
     this.wake();
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown']) this.addEventListener(type, this.wake, { capture: true, passive: true });

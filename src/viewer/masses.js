@@ -52,6 +52,54 @@ export function linkMasses(view) {
   return out;
 }
 
+/** The moments about the axes a mass turns freely around (kg·m²), and those axes, for a URDF <inertia>. */
+export function principalInertia({ ixx, ixy, ixz, iyy, iyz, izz }) {
+  const m = [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]];
+  const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; // in columns
+  const turn = (row, p, q, c, s) => ([row[p], row[q]] = [c * row[p] - s * row[q], s * row[p] + c * row[q]]);
+  // Jacobi's method: turn away one number off the diagonal at a time. Each round makes them far smaller.
+  for (let round = 0; round < 12; round++) {
+    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      if (!m[p][q]) continue;
+      const angle = Math.atan((2 * m[p][q]) / (m[q][q] - m[p][p])) / 2;
+      const [c, s] = [Math.cos(angle), Math.sin(angle)];
+      for (const row of m) turn(row, p, q, c, s);
+      m[p].forEach((v, k) => ([m[p][k], m[q][k]] = [c * v - s * m[q][k], s * v + c * m[q][k]]));
+      for (const row of axes) turn(row, p, q, c, s);
+    }
+  }
+  return { moments: [m[0][0], m[1][1], m[2][2]], axes: new THREE.Matrix4().set(...axes.flatMap((row) => [...row, 0]), 0, 0, 0, 1) };
+}
+
+/** moments: see principalInertia. The sides of the solid box with this mass and these moments, or null if nothing real can have them. */
+export function inertiaBox(mass, moments) {
+  const [x, y, z] = moments;
+  const twice = [y + z - x, x + z - y, x + y - z];
+  const slack = Math.max(...moments) * 0.01; // the numbers in the file are rounded
+  if (!(mass > 0) || Math.min(...moments) <= 0 || Math.min(...twice) < -slack) return null;
+  return twice.map((v) => Math.sqrt((6 * Math.max(v, 0)) / mass));
+}
+
+// Next to a solid box around the part. Above 3, some of the mass would be outside of it, wherever it is.
+const SMALLEST = 0.03;
+const LARGEST = 3;
+
+/**
+ * Map of link name -> { moments (kg·m², or null), size (m, see inertiaBox, or null), axes (Matrix4: how that box is turned
+ * in the <inertial>'s frame), problem: null|'missing'|'impossible'|'small'|'large' }, for the links linkMasses has.
+ */
+export function linkInertias(view) {
+  return new Map([...linkMasses(view)].map(([name, { mass }]) => {
+    const inertia = mass && view.links.get(name).data.inertial.inertia;
+    if (!inertia || Object.values(inertia).every((v) => !v)) return [name, { moments: null, size: null, axes: null, problem: 'missing' }];
+    const { moments, axes } = principalInertia(inertia);
+    const size = inertiaBox(mass, moments);
+    const box = boxInertia(view, name, mass);
+    const ratio = box ? (moments[0] + moments[1] + moments[2]) / (box.ixx + box.iyy + box.izz) : 1;
+    return [name, { moments, size, axes, problem: !size ? 'impossible' : ratio < SMALLEST ? 'small' : ratio > LARGEST ? 'large' : null }];
+  }));
+}
+
 /** A colour for each part: darker is heavier; red has no mass, amber can't be right. */
 export function massColors(masses) {
   const known = [...masses.values()].filter((m) => m.mass > 0).map((m) => Math.log(m.mass));

@@ -120,7 +120,7 @@ export class Scene {
       if (entry.state !== 'ok') throw new Error(entry.error);
       const v = entry.value;
       const object = v.kind === 'geometry'
-        ? new THREE.Mesh(v.geometry, new THREE.MeshStandardMaterial({ color: v.geometry.hasColors ? 0xffffff : 0xc7c7c7, vertexColors: !!v.geometry.hasColors, roughness: 0.55, metalness: 0.05 }))
+        ? new THREE.Mesh(v.geometry, new THREE.MeshStandardMaterial({ color: v.geometry.hasColors ? 0xffffff : 0xc7c7c7, vertexColors: !!v.geometry.hasColors, flatShading: !!v.flat, roughness: 0.55, metalness: 0.05 }))
         : v.object.clone(true);
       up ??= v.up;
       const upright = new THREE.Group();

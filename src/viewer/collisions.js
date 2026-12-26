@@ -3,9 +3,9 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { MeshBVH } from 'three-mesh-bvh';
 import { Brush, Evaluator, INTERSECTION } from 'three-bvh-csg';
 import { MOVABLE_TYPES } from '../urdf/parser.js';
+import { treeOf } from './bvh.js';
 import { jointLimits } from './robot.js';
 
 const TOUCH = 2e-4; // metres: parts resting on each other aren't colliding until they're this far in
@@ -13,6 +13,9 @@ const SETTLED = 250; // ms without movement
 const SLOW = 40; // ms: overlaps that take longer to work out wait until the robot is still
 // shortcut: above this only the outline of an overlap is shown, as its volume takes seconds; a worker would lift it.
 const MAX_VOLUME_TRIANGLES = 500_000;
+// shortcut: a collision over less than 1/120 of a joint's range can be missed; use more steps, or a swept test, if that matters.
+const STEPS = 120;
+const SWEEP = 8; // ms per frame for finding the ranges
 
 const RED = 0xff2a2a;
 const evaluator = new Evaluator();
@@ -35,7 +38,7 @@ function solidOf(source) {
     const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(points, 3));
     if (source.index) geometry.setIndex(source.index.clone());
     geometry.computeBoundingBox();
-    geometry.boundsTree = new MeshBVH(geometry, { indirect: true });
+    geometry.boundsTree = treeOf(source);
     solid = { geometry, triangles: (source.index?.count ?? position.count) / 3, brushes: [new Brush(geometry), new Brush(geometry)] };
     solids.set(source, solid);
   }
@@ -90,9 +93,16 @@ class Shape {
 
 /** Checks the robot shown in a Viewer. Call update() every frame; it only works when something moved. */
 export class CollisionCheck {
-  /** onChange(pairs): other parts collide. onSettled(pairs): the robot stopped moving. pairs: [{ a, b }], link names */
-  constructor(viewer, { onChange = () => {}, onSettled = () => {} } = {}) {
+  /**
+   * onChange(pairs): other parts collide. onSettled(pairs): the robot stopped moving. pairs: [{ a, b }], link names
+   * rangeOf(joint) -> [from, to]: also find where in that range each joint makes parts collide, with the others as they
+   * are now. That goes in `ranges` (joint -> [{ a, b, from, to }]) bit by bit while the robot is still; onRanges() at each change.
+   */
+  constructor(viewer, { onChange = () => {}, onSettled = () => {}, rangeOf = null, onRanges = () => {} } = {}) {
     this.viewer = viewer;
+    this.rangeOf = rangeOf;
+    this.onRanges = onRanges;
+    this.ranges = new Map();
     this.onChange = onChange;
     this.onSettled = onSettled;
     this.options = { enabled: false, shapes: 'visual', joined: false };
@@ -130,11 +140,16 @@ export class CollisionCheck {
       }
       this.pose = null;
       this.slow = false;
+      this.dropRanges(() => true);
     }
     if (!view) return;
     const pose = [...view.values.values()].join();
     if (pose !== this.pose) {
       this.pose = pose;
+      // A joint's own movement changes nothing about its range.
+      const moved = [...view.values.keys()].filter((j) => view.values.get(j) !== this.sweptAt?.get(j));
+      this.dropRanges((j) => moved.some((m) => m !== j));
+      this.sweptAt = new Map(view.values);
       this.movedAt = now;
       this.stale = true;
       this.settled = false;
@@ -152,7 +167,7 @@ export class CollisionCheck {
       this.settled = true;
       if (this.slow) this.draw(true);
       this.onSettled(this.pairs);
-    }
+    } else if (still && this.rangeOf) this.sweepOn();
   }
 
   // ---- which parts ------------------------------------------------------------------------------
@@ -303,6 +318,83 @@ export class CollisionCheck {
     const [x, y] = [above(a), above(b)];
     const between = [...y.filter((j) => !x.includes(j)), ...x.filter((j) => !y.includes(j))];
     return [...new Set(between.filter((j) => MOVABLE_TYPES.has(model.joints.get(j).type)).map((j) => this.view.resolveMimic(j).master))];
+  }
+
+  dropRanges(which) {
+    this.sweep = null;
+    const had = this.ranges.size;
+    for (const j of [...this.ranges.keys()]) if (which(j)) this.ranges.delete(j);
+    if (this.ranges.size !== had) this.onRanges();
+  }
+
+  /** A little more of `ranges`. The robot is back as it was after each bit. */
+  sweepOn() {
+    this.sweep ??= this.sweepJoints();
+    if (this.sweep.done) return;
+    const { view } = this;
+    const at = new Map(view.values);
+    const until = performance.now() + SWEEP;
+    do this.sweep.done = this.sweep.next().done; while (!this.sweep.done && performance.now() < until);
+    for (const [j, v] of at) if (view.values.get(j) !== v) view.setValue(j, v, { clamp: false });
+    this.place();
+  }
+
+  *sweepJoints() {
+    for (const joint of this.view.values.keys()) {
+      if (this.ranges.has(joint)) continue;
+      const [from, to] = this.rangeOf(joint);
+      const pairs = to > from ? this.pairsMovedBy(joint) : [];
+      const hits = (value, list) => {
+        this.view.setValue(joint, value, { clamp: false });
+        this.place();
+        return list.filter(({ as, bs }) => as.some((x) => bs.some((y) => x.overlaps(y))));
+      };
+      const edge = (free, hit, pair) => {
+        for (let n = 0; n < 10; n++) {
+          const middle = (free + hit) / 2;
+          if (hits(middle, [pair]).length) hit = middle;
+          else free = middle;
+        }
+        return hit;
+      };
+      const found = [];
+      const began = new Map(); // pair -> where
+      let last = from;
+      for (let i = 0; pairs.length && i <= STEPS; i++) {
+        const value = from + ((to - from) * i) / STEPS;
+        const now = new Set(hits(value, pairs));
+        for (const pair of pairs) {
+          if (now.has(pair) === began.has(pair)) continue;
+          if (now.has(pair)) began.set(pair, i ? edge(last, value, pair) : from);
+          else {
+            found.push({ a: pair.a, b: pair.b, from: began.get(pair), to: edge(value, last, pair) });
+            began.delete(pair);
+          }
+        }
+        last = value;
+        yield;
+      }
+      for (const [{ a, b }, start] of began) found.push({ a, b, from: start, to });
+      this.ranges.set(joint, found.sort((x, y) => x.from - y.from));
+      this.onRanges();
+      yield;
+    }
+  }
+
+  /** The pairs of links that a joint, and those that mimic it, move against each other. */
+  pairsMovedBy(joint) {
+    const { model } = this.view;
+    const moving = new Map([...this.shapes.keys()].map((link) => {
+      const above = [];
+      for (let jn = model.parentJoint.get(link); jn; jn = model.parentJoint.get(model.joints.get(jn).parent)) {
+        if (this.view.resolveMimic(jn).master === joint) above.push(jn);
+      }
+      return [link, above.join('\n')];
+    }));
+    const links = [...this.shapes];
+    return links.flatMap(([a, as], i) => links.slice(i + 1)
+      .filter(([b]) => moving.get(a) !== moving.get(b) && (this.options.joined || !this.areJoined(a, b)))
+      .map(([b, bs]) => ({ a, b, as, bs })));
   }
 
   /**

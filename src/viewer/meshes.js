@@ -10,6 +10,48 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 const CAD = { step: 'step', stp: 'step', iges: 'iges', igs: 'iges', brep: 'brep', brp: 'brep' };
 const SUPPORTED = new Set(['stl', 'dae', 'obj', 'glb', 'gltf', 'ply', '3mf', ...Object.keys(CAD)]);
 
+/**
+ * Share the corners that are exactly the same, which STL and Collada files repeat for every triangle: it looks the
+ * same, with up to 6 times less to draw. The triangles stay in order.
+ */
+export function weld(geometry) {
+  const attributes = Object.values(geometry.attributes);
+  if (geometry.index || !attributes.length || attributes.some((a) => !(a.array instanceof Float32Array) || a.isInterleavedBufferAttribute)) return geometry;
+  const { count } = geometry.attributes.position;
+  const parts = attributes.map(({ array, itemSize }) => {
+    for (let i = 0; i < array.length; i++) array[i] += 0; // -0 is 0
+    return { words: new Uint32Array(array.buffer, array.byteOffset, array.length), itemSize };
+  });
+  const slots = new Int32Array(2 ** Math.ceil(Math.log2(count * 2 + 1))).fill(-1);
+  const index = new Uint32Array(count);
+  let kept = 0; // the corners kept are moved to the front
+  for (let i = 0; i < count; i++) {
+    let hash = 0;
+    for (const { words, itemSize } of parts) {
+      for (let k = i * itemSize; k < (i + 1) * itemSize; k++) hash = Math.imul(hash ^ words[k] ^ (hash >>> 15), 0x9e3779b1);
+    }
+    let slot = (hash ^ (hash >>> 16)) & (slots.length - 1);
+    const same = (at) => parts.every(({ words, itemSize }) => {
+      for (let k = 0; k < itemSize; k++) if (words[at * itemSize + k] !== words[i * itemSize + k]) return false;
+      return true;
+    });
+    while (slots[slot] >= 0 && !same(slots[slot])) slot = (slot + 1) & (slots.length - 1);
+    if (slots[slot] < 0) {
+      for (const { words, itemSize } of parts) words.copyWithin(kept * itemSize, i * itemSize, (i + 1) * itemSize);
+      slots[slot] = kept++;
+    }
+    index[i] = slots[slot];
+  }
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  for (const [name, a] of Object.entries(geometry.attributes)) geometry.setAttribute(name, new THREE.BufferAttribute(a.array.slice(0, kept * a.itemSize), a.itemSize, a.normalized));
+  return geometry;
+}
+
+const weldAll = (object) => {
+  object.traverse((o) => o.isMesh && !o.isSkinnedMesh && !Object.keys(o.geometry.morphAttributes).length && weld(o.geometry));
+  return object;
+};
+
 const extOf = (p) => (p.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
 
 function normalizePath(p) {
@@ -177,8 +219,10 @@ export class MeshLibrary {
     switch (ext) {
       case 'stl': {
         const geometry = await new STLLoader(this.manager).loadAsync(url);
-        geometry.computeVertexNormals();
-        return { kind: 'geometry', geometry };
+        geometry.deleteAttribute('normal');
+        weld(geometry);
+        geometry.computeVertexNormals(); // only for the shadows: its triangles are drawn flat, as an STL has no others
+        return { kind: 'geometry', geometry, flat: true };
       }
       case 'dae': {
         const dae = await new ColladaLoader(this.manager).loadAsync(url);
@@ -186,7 +230,7 @@ export class MeshLibrary {
         const up = dae.scene.rotation.x ? 'z' : 'y';
         dae.scene.rotation.set(0, 0, 0);
         dae.scene.updateMatrixWorld(true);
-        return { kind: 'object', object: dae.scene, ownMaterials: true, up };
+        return { kind: 'object', object: weldAll(dae.scene), ownMaterials: true, up };
       }
       case 'obj': {
         const loader = new OBJLoader(this.manager);
@@ -197,7 +241,7 @@ export class MeshLibrary {
           : null;
         if (materials) loader.setMaterials(materials);
         // OBJ without an .mtl comes back with default materials; let the URDF colour it.
-        return { kind: 'object', object: loader.parse(text), ownMaterials: !!materials };
+        return { kind: 'object', object: weldAll(loader.parse(text)), ownMaterials: !!materials };
       }
       case 'glb':
       case 'gltf': {

@@ -298,7 +298,7 @@ export function setMarkerHighlight(root, on) {
 /** Dispose materials, plus geometries flagged as owned (shared/cached ones are left alone). */
 export function disposeTree(root) {
   root.traverse((o) => {
-    if (!o.isMesh) return;
+    if (!o.isMesh && !o.isLineSegments) return;
     if (o.userData.ownGeometry) o.geometry.dispose();
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     for (const m of mats) if (m && m !== hidden) m.dispose();

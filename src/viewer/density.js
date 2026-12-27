@@ -7,12 +7,16 @@ export const HEAT_COLORS = ['#2b3a8c', '#2a9fb0', '#a6d854', '#fdb515', '#d7301f
 const SCALE = 96; // the colors are about patches of the longest side / 96, whatever the resolution
 const MOST_CELLS = 16e6; // of all grids together: 9 bytes each while they're made
 const cache = new WeakMap(); // geometry -> { key, grid, most }: a robot is made again at every edit
+const plainOf = new WeakMap(); // mesh -> its own material(s), while it has a heat map's
 const HOT = 64; // triangles on a patch: when there are fewer everywhere, nothing gets the last color
 
 let maxSide = 256; // what every graphics card can do
 export function setMaxTexture3D(size) {
   maxSide = size;
 }
+
+/** The materials of a mesh, also while a heat map is in their place. */
+export const plainMaterials = (mesh) => [plainOf.get(mesh) ?? mesh.material].flat();
 
 /** Cells in each direction for a grid around a mesh. */
 function gridSize(geometry, scale, cell) {
@@ -134,7 +138,10 @@ export function showDensity(meshes, length, wanted) {
   const top = grids.reduce((most, g) => Math.max(most, g.most), HOT);
   const plain = meshes.map((o) => o.material);
   const kept = new THREE.Vector3(0, 1, 0);
-  meshes.forEach((o, i) => (o.material = heatMaterial(grids[i].grid, (cells / SCALE) ** 2, top, [plain[i]].flat()[0], kept)));
+  meshes.forEach((o, i) => {
+    plainOf.set(o, plain[i]);
+    o.material = heatMaterial(grids[i].grid, (cells / SCALE) ** 2, top, [plain[i]].flat()[0], kept);
+  });
   const perCm2 = 1 / (patch * patch * 1e4);
   return {
     cells,
@@ -146,6 +153,7 @@ export function showDensity(meshes, length, wanted) {
       meshes.forEach((o, i) => {
         o.material.dispose();
         o.material = plain[i];
+        plainOf.delete(o);
       });
     },
   };

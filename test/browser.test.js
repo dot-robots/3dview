@@ -357,6 +357,146 @@ async function inPage() {
     if (diagnostics.some((d) => d.message.includes('axis')) !== warns) wrong.push(`a zero axis on a ${type} joint: ${warns ? 'no ' : ''}warning`);
     if (model.joints.get('j').axis.join() !== '1,0,0') wrong.push(`a ${type} joint keeps a zero axis`);
   }
+
+  // A line around faces, and picking their material
+  {
+    const { DEFAULT_DISPLAY, MaterialPick, MeshLibrary, RobotView, SectionView, Viewer, plainMaterials } = await import('/dist-engine/engine.js');
+    document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+    const viewer = new Viewer(document.body.firstChild);
+    viewer.renderer.setAnimationLoop(null);
+    const robot = (inner, lib = new MeshLibrary()) => {
+      const { model } = parseURDF(`<robot name="r"><link name="a">${inner}</link></robot>`);
+      const view = new RobotView(model, lib, { display: { ...DEFAULT_DISPLAY } });
+      viewer.robot?.root.removeFromParent();
+      viewer.scene.add(view.root);
+      viewer.setRobots([view]);
+      return view;
+    };
+    const solid = (kind, xyz, size) => `<${kind}><origin xyz="${xyz}"/><geometry><box size="${size}"/></geometry></${kind}>`;
+    const box = robot(solid('visual', '0 0 0', '1 1 1')).links.get('a').visual.children[0].children[0];
+    // +x (toward the camera) is of the second material, the rest of the first
+    const two = new box.constructor(box.geometry.clone(), [box.material.clone(), box.material.clone()]);
+    two.geometry.groups.forEach((g, i) => { g.materialIndex = i === 0 ? 1 : 0; });
+    two.material[0].color.set('#ffffff');
+    two.material[1].color.set('#c73737');
+    const lib = new MeshLibrary();
+    lib.get = () => ({ state: 'ok', value: { kind: 'object', object: two, ownMaterials: true } });
+    const view = robot(`${solid('visual', '0 3 0', '0.1 0.1 0.1')}<visual><geometry><mesh filename="two.dae"/></geometry></visual>${solid('visual', '1.5 0.3 0.1', '0.1 0.3 0.3')}${solid('collision', '1 0 0', '0.5 3 3')}`, lib);
+    let mesh = null;
+    view.links.get('a').visual.children[1].traverse((o) => { mesh = o.isMesh ? o : mesh; });
+    const [white, red] = mesh.material;
+
+    viewer.controls.target.set(0, 0, 0);
+    viewer.camera.position.set(5, 1.5, 1.5);
+    const page = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }).getContext('2d', { willReadFrequently: true });
+    const picture = () => {
+      viewer.render(true);
+      page.clearRect(0, 0, 600, 400);
+      page.drawImage(viewer.renderer.domElement, 0, 0, 600, 400);
+      return page.getImageData(0, 0, 600, 400).data;
+    };
+    for (let i = 0; i < 3; i++) picture();
+    const spot = (x, y, z) => viewer.toScreen(viewer.camera.position.clone().set(x, y, z));
+    const corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([y, z]) => spot(0.5, y, z));
+    // How far a pixel is outside the red face: negative is inside
+    const outside = (x, y) => Math.max(...corners.map((p, i) => {
+      const q = corners[(i + 1) % 4];
+      return ((q.y - p.y) * (x - p.x) - (q.x - p.x) * (y - p.y)) / Math.hypot(q.x - p.x, q.y - p.y);
+    }).map((d, _, all) => (all.reduce((a, b) => a + b) > 0 ? -d : d)));
+    const changed = (a, b, by = 6) => {
+      const found = [];
+      for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].some((k) => Math.abs(a[i + k] - b[i + k]) > by)) found.push([(i / 4) % 600, Math.floor(i / 2400)]);
+      return found;
+    };
+    const plain = picture();
+    if (changed(plain, picture(), 0).length) wrong.push('two pictures of the same differ');
+    const mark = [{ mesh, materials: new Set([red]) }];
+    viewer.setMarked(mark);
+    if (viewer.marked !== mark) wrong.push('viewer.marked');
+    const line = changed(plain, picture());
+    const off = line.map(([x, y]) => outside(x + 0.5, y + 0.5));
+    // The small box in front of the face has a line around it as well, on its own side
+    const cover = spot(1.5, 0.3, 0.1);
+    const beside = line.filter(([x, y]) => Math.hypot(x - cover.x, y - cover.y) > 40);
+    const reach = beside.map(([x, y]) => outside(x + 0.5, y + 0.5));
+    if (line.length < 300) wrong.push(`a line of ${line.length} pixels`);
+    if (Math.min(...reach) < -1.2 || Math.max(...off) > 4.5) wrong.push(`the line is from ${Math.min(...reach)} to ${Math.max(...off)} px beside the face`);
+    viewer.setMarked(null);
+    if (changed(plain, picture(), 0).length) wrong.push('it is not the same picture without the line');
+    if (viewer.outline.target) wrong.push('the line keeps its memory');
+
+    // Behind something: fainter
+    const strength = () => {
+      const now = picture();
+      return Math.max(0, ...changed(plain, now).map(([x, y]) => Math.abs(now[(y * 600 + x) * 4] - plain[(y * 600 + x) * 4])));
+    };
+    viewer.setMarked(mark);
+    const seen = strength();
+    viewer.setMarked([{ mesh: view.links.get('a').visual.children[1].children[0].children[0], materials: new Set([red]) }, { mesh: box, materials: null }]); // box is gone
+    if (strength() !== seen) wrong.push('a mesh that is gone matters');
+    viewer.camera.position.set(-5, 1.5, 1.5); // the red face is on the other side now
+    viewer.setMarked(null);
+    const back = picture();
+    viewer.setMarked(mark);
+    const faint = changed(back, picture());
+    if (faint.length < 200) wrong.push(`a line of ${faint.length} pixels around what is hidden`);
+    view.setShapeLooks({ 'a visual 1': 0 });
+    viewer.setMarked(null);
+    const without = picture();
+    viewer.setMarked(mark);
+    if (changed(without, picture(), 0).length) wrong.push('a hidden shape has a line');
+    view.setShapeLooks({});
+    viewer.setMarked(null);
+
+    // Picking
+    viewer.camera.position.set(5, 1.5, 1.5);
+    let got;
+    const tool = new MaterialPick(viewer, { onPick: (found) => { got = found; } });
+    tool.setEnabled(true);
+    const click = (...p) => {
+      viewer.render(true);
+      const r = viewer.renderer.domElement.getBoundingClientRect();
+      const s = spot(...p);
+      got = 'nothing called';
+      const e = { clientX: r.left + s.x, clientY: r.top + s.y, target: viewer.renderer.domElement, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', type: 'pointerup' };
+      viewer.handleDown(e);
+      if (viewer.drag) wrong.push('the material tool moves a joint');
+      viewer.handleUp(e);
+      tool.hover(e.clientX, e.clientY);
+      return got && `${got.link} ${got.index} ${got.material === red ? 'red' : got.material === white ? 'white' : '?'}`;
+    };
+    const expect = (what, found, right) => found !== right && wrong.push(`${what}: ${found}, not ${right}`);
+    view.setDisplay({ collision: true });
+    const both = (how) => {
+      expect(`the red face, ${how}`, click(0.5, -0.35, -0.35), 'a 1 red');
+      if (tool.lit?.material !== red) wrong.push(`no light line, ${how}`);
+      expect(`the top, ${how}`, click(-0.2, 0, 0.5), 'a 1 white');
+    };
+    both('as it is');
+    view.setDisplay({ density: true });
+    both('with the heat map');
+    if (mesh.material === red || plainMaterials(mesh)[0] !== white || plainMaterials(mesh)[1] !== red) wrong.push('plainMaterials with the heat map');
+    viewer.setMarked(mark);
+    picture();
+    view.setDisplay({ density: false, wire: 'plain' });
+    both('as wires');
+    view.setDisplay({ wire: 'off', collision: false });
+    expect('beside it', click(0, -3, 0), null);
+    if (tool.lit) wrong.push('a line around nothing');
+    const section = new SectionView(viewer);
+    section.set({ axis: 'x', at: 0.2, flip: false });
+    section.update();
+    expect('the filled cut', click(0.2, -0.2, -0.2), null);
+    expect('what the cut leaves', click(-0.2, 0, 0.5), 'a 1 white');
+    section.set(null);
+    both('after the cut');
+    viewer.setMarked(null);
+    tool.setEnabled(false);
+    picture();
+    if (viewer.outline.target || viewer.tool) wrong.push('the material tool stays');
+    if (viewer.renderer.getContext().getError()) wrong.push('a WebGL error');
+    viewer.dispose();
+  }
   await fetch('/report', { method: 'POST', body: JSON.stringify(wrong) });
 }
 

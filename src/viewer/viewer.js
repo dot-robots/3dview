@@ -8,6 +8,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { setMaxTexture3D } from './density.js';
 import { createFrameTriad } from './markers.js';
+import { Outline } from './outline.js';
 import { NAVIGATION, dragAction } from './navigation.js';
 import { FrameLog } from './frames.js';
 import { around, viewFrom } from './orbit.js';
@@ -154,6 +155,9 @@ export class Viewer {
     this.scene.add(this.focusGroup);
     this.outlineMaterial = new LineMaterial({ color: 0xc73737, linewidth: 2, worldUnits: false, depthTest: false, transparent: true, opacity: 0.95, dashed: false });
 
+    this.outline = new Outline();
+    this.marked = null; // see setMarked
+
     // Interaction -------------------------------------------------------------------------
     this.raycaster = new THREE.Raycaster();
     this.raycaster.params.Line2 = { threshold: 8 }; // px wider than drawn, both sides together
@@ -205,8 +209,29 @@ export class Viewer {
   setTool(tool) {
     if (tool) this.setHovered(null);
     this.tool = tool;
+    if (!tool && this.outline.isEmpty) this.outline.free();
     this.hoverDirty = true;
     this.updateCursor();
+  }
+
+  /**
+   * A line around the shape that some triangles have together, and a fainter one where they're behind something.
+   * parts: [{ mesh, materials }] or null. materials: a Set of the mesh's own, or null for all of it.
+   */
+  setMarked(parts) {
+    this.marked = parts;
+    this.setOutline('marked', parts);
+  }
+
+  /** The same but lighter, for what's under the pointer. */
+  setHint(parts) {
+    this.setOutline('hint', parts);
+  }
+
+  setOutline(which, parts) {
+    this.outline.set(which, parts);
+    if (this.outline.isEmpty && !this.tool) this.outline.free();
+    this.redraw();
   }
 
   /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end(), click(x, y, pick) => was it for this? }, or null.
@@ -583,11 +608,16 @@ export class Viewer {
       this.shadowsOf = look.shadows;
       this.coarseShadows = this.coarse;
     }
-    const draw = () => this.renderer.render(this.scene, camera);
+    let drawn;
+    const draw = () => {
+      this.renderer.render(this.scene, camera);
+      drawn = { ...this.renderer.info.render };
+      this.outline.draw(this.renderer, this.scene, camera, this.robots);
+    };
     if (this.coarse) drawCoarse(this.scene, this.sceneSize / this.movingDetail, draw);
     else draw();
     this.labels.render(this.scene, camera);
-    const { calls, triangles } = this.renderer.info.render;
+    const { calls, triangles } = drawn;
     this.frameLog?.add({ at: now, ms: performance.now() - now, calls, triangles, coarse: this.coarse });
   }
 
@@ -928,6 +958,7 @@ export class Viewer {
   dispose() {
     this.renderer.setAnimationLoop(null);
     this.listening.abort();
+    this.outline.free();
     this.viewAxes?.dispose();
     this.resizeObserver.disconnect();
     clearTimeout(this.wheel?.timer);

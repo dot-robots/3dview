@@ -24,19 +24,21 @@ const shaft = new THREE.CylinderGeometry(1, 1, 1, 12).rotateX(Math.PI / 2).trans
 const cone = new THREE.ConeGeometry(1, 1, 18).rotateX(Math.PI / 2).translate(0, 0, 0.5);
 const sphere = new THREE.SphereGeometry(1, 20, 14);
 const cube = new THREE.BoxGeometry(1, 1, 1);
+const halfSphere = new THREE.SphereGeometry(1, 20, 7, 0, 2 * Math.PI, 0, Math.PI / 2).rotateX(Math.PI / 2);
+const halfCube = new THREE.BoxGeometry(1, 1, 0.5).translate(0, 0, 0.25);
 const line = new LineGeometry().setPositions([0, 0, 0, 0, 0, 1])
   .setColors([CONNECTION_FROM, CONNECTION_TO].flatMap((c) => new THREE.Color(c).toArray()));
-const SHARED = new Set([shaft, cone, sphere, cube]);
+const SHARED = new Set([shaft, cone, sphere, cube, halfSphere, halfCube]);
 
 const lit = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.05, ...extra });
 const hidden = new THREE.MeshBasicMaterial({ visible: false });
 
-function arrow(length, radius, color, headLen = length * 0.22, headRadius = radius * 2.6) {
+function arrow(length, radius, color, headLen = length * 0.22, headRadius = radius * 2.6, headColor = color) {
   const g = new THREE.Group();
   const mat = lit(color);
   const s = new THREE.Mesh(shaft, mat);
   s.scale.set(radius, radius, length - headLen);
-  const h = new THREE.Mesh(cone, mat);
+  const h = new THREE.Mesh(cone, headColor === color ? mat : lit(headColor));
   h.scale.set(headRadius, headRadius, headLen);
   h.position.z = length - headLen;
   g.add(s, h);
@@ -78,8 +80,48 @@ export const JOINT_COLORS = {
   planar: 0x6a6a6a,
 };
 
-/** Joint origin + axis marker, in the joint frame. Unit size; scale the group. */
-export function createJointMarker(joint) {
+/** The same, half in the parent's color and half, where the axis points, in the child's. White around it, as each half is on a part of that color. */
+function createTwoColorMarker(joint, [parent, child]) {
+  const g = new THREE.Group();
+  const fixed = joint.type === 'fixed';
+  const body = alignZ(new THREE.Group(), fixed ? [0, 0, 1] : joint.axis);
+  const [half, whole, size] = fixed ? [halfCube, cube, 0.34] : [halfSphere, sphere, 0.22];
+  [child, parent].forEach((color, i) => {
+    const side = new THREE.Mesh(half, lit(color));
+    side.scale.setScalar(size);
+    side.rotation.x = i * Math.PI;
+    body.add(side);
+  });
+  const edge = new THREE.Mesh(whole, new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide }));
+  edge.scale.setScalar(size * 1.2);
+  body.add(edge);
+  if (joint.type === 'prismatic') {
+    const back = arrow(1, 0.045, parent);
+    back.rotation.x = Math.PI;
+    body.add(arrow(1, 0.045, child), back);
+  } else if (joint.type === 'revolute' || joint.type === 'continuous') body.add(arrow(1.25, 0.045, parent, 0.35, 0.13, child));
+  g.add(body);
+  // Seen through the parts, as it's usually inside them: drawn last, and only among themselves is there a front and back.
+  body.traverse((o) => {
+    if (!o.isMesh) return;
+    o.material.transparent = true;
+    o.renderOrder = o === edge ? 8.6 : 8.7;
+  });
+  edge.onBeforeRender = (renderer) => renderer.clearDepth();
+  g.userData.onTop = true;
+  return g;
+}
+
+/** Joint origin + axis marker, in the joint frame. Unit size; scale the group. colors: [the parent link's, the child's], to show those. */
+export function createJointMarker(joint, colors = null) {
+  const g = colors ? createTwoColorMarker(joint, colors) : createPlainMarker(joint);
+  const proxy = new THREE.Mesh(sphere, hidden);
+  proxy.scale.setScalar(0.25);
+  g.add(proxy);
+  return g;
+}
+
+function createPlainMarker(joint) {
   const g = new THREE.Group();
   const color = JOINT_COLORS[joint.type] ?? INK;
   if (joint.type === 'fixed') {
@@ -98,9 +140,6 @@ export function createJointMarker(joint) {
     g.add(alignZ(arrow(1.0, 0.03, color), joint.axis));
     g.add(alignZ(arrow(1.0, 0.03, color), joint.axis.map((v) => -v)));
   }
-  const proxy = new THREE.Mesh(sphere, hidden);
-  proxy.scale.setScalar(0.25);
-  g.add(proxy);
   return g;
 }
 

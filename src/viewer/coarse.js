@@ -7,7 +7,7 @@ const cache = new WeakMap(); // geometry -> Map of cell size -> the simpler one,
 /** The geometry with the corners in each cell of a grid put together, or null if that saves little. It shares its corners with the original. */
 export function coarsen(geometry, cell) {
   const { index, attributes: { position } } = geometry;
-  if (!index || index.count < FEW * 3 || geometry.groups.length) return null;
+  if (!index || index.count < FEW * 3) return null;
   if (!cache.has(geometry)) cache.set(geometry, new Map());
   const made = cache.get(geometry);
   if (made.has(cell)) return made.get(cell);
@@ -22,13 +22,19 @@ export function coarsen(geometry, cell) {
     stands[i] = first.get(at);
   }
   const left = [];
-  for (let i = 0; i < index.count; i += 3) {
-    const [a, b, c] = [stands[index.getX(i)], stands[index.getX(i + 1)], stands[index.getX(i + 2)]];
-    if (a !== b && b !== c && c !== a) left.push(a, b, c);
+  const groups = []; // one for each material, if there are several
+  for (const { start, count, materialIndex } of geometry.groups.length ? geometry.groups : [{ start: 0, count: index.count }]) {
+    const from = left.length;
+    for (let i = start; i < start + count; i += 3) {
+      const [a, b, c] = [stands[index.getX(i)], stands[index.getX(i + 1)], stands[index.getX(i + 2)]];
+      if (a !== b && b !== c && c !== a) left.push(a, b, c);
+    }
+    groups.push([from, left.length - from, materialIndex]);
   }
   let coarse = null;
   if (left.length < index.count * 0.6) {
     coarse = new THREE.BufferGeometry().setIndex(left);
+    if (geometry.groups.length) for (const g of groups) coarse.addGroup(...g);
     Object.assign(coarse.attributes, geometry.attributes);
     coarse.boundingBox = geometry.boundingBox;
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
@@ -38,12 +44,12 @@ export function coarsen(geometry, cell) {
   return coarse;
 }
 
-/** Calls draw() with simpler meshes in the scene, which has its own back afterward. size: how big what's shown is. */
-export function drawCoarse(scene, size, draw) {
+/** Calls draw() with simpler meshes in the scene, which has its own back afterward. finest: the size of the smallest details to keep, in meters. */
+export function drawCoarse(scene, finest, draw) {
   const swapped = [];
   scene.traverseVisible((o) => {
     if (!o.isMesh || !o.geometry.index || o.geometry.index.count < FEW * 3) return;
-    const cell = 2 ** Math.round(Math.log2(size / 300 / (o.matrixWorld.getMaxScaleOnAxis() || 1)));
+    const cell = 2 ** Math.round(Math.log2(finest / (o.matrixWorld.getMaxScaleOnAxis() || 1)));
     const coarse = coarsen(o.geometry, cell);
     if (coarse) {
       swapped.push([o, o.geometry]);

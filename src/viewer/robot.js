@@ -213,7 +213,7 @@ export class RobotView {
       motion.add(this.links.get(j.child).obj);
       this.links.get(j.parent).obj.add(origin);
 
-      const marker = createJointMarker(j);
+      const marker = createJointMarker(j, this.jointColors(j));
       marker.userData.pick = { kind: 'joint', name };
       const label = makeLabel(name, 'joint');
       origin.add(marker, label);
@@ -375,13 +375,18 @@ export class RobotView {
     return this.localBox.clone().applyMatrix4(this.root.matrixWorld);
   }
 
+  /** While parts have colors of their own: the two that a joint is between. Gray for one with nothing to see. */
+  jointColors({ parent, child }) {
+    return this.display.partColors ? [parent, child].map((name) => this.partColors.get(name) ?? 0x9a9a9a) : null;
+  }
+
   rebuildMarkers() {
     const s = this.baseSize * this.display.markerScale;
     for (const l of this.links.values()) l.frame.scale.setScalar(s * 1.6);
     for (const [name, j] of this.joints) {
       j.origin.remove(j.marker);
       disposeTree(j.marker);
-      j.marker = createJointMarker(j.data);
+      j.marker = createJointMarker(j.data, this.jointColors(j.data));
       j.marker.userData.pick = { kind: 'joint', name };
       j.origin.add(j.marker);
       j.marker.scale.setScalar(s);
@@ -500,7 +505,7 @@ export class RobotView {
   // ---- display -------------------------------------------------------------------
 
   setDisplay(partial) {
-    const rebuild = ['markerScale', 'softLimits'].some((k) => partial[k] !== undefined && partial[k] !== this.display[k]);
+    const rebuild = ['markerScale', 'softLimits', 'partColors'].some((k) => partial[k] !== undefined && partial[k] !== this.display[k]);
     Object.assign(this.display, partial);
     if (rebuild) {
       this.clearMasses();
@@ -728,7 +733,7 @@ export class RobotView {
 
   setXray(j, on) {
     for (const g of [j.marker, j.limit?.group]) {
-      g?.traverse((o) => {
+      if (!g?.userData.onTop) g?.traverse((o) => {
         if (!o.isMesh || !o.material.visible) return;
         o.material.depthTest = !on;
         o.renderOrder = on ? 10 : 0;

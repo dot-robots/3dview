@@ -34,3 +34,16 @@ test('a simpler version of a detailed mesh, with the same corners', () => {
   assert.equal(coarsen(ball, 0.125), coarse);
   assert.equal(coarsen(ball, 0.001), null); // it would save nothing
 });
+
+test('a simpler version keeps each material on its own triangles', () => {
+  const ball = weld(new THREE.SphereGeometry(1, 200, 100).toNonIndexed());
+  const half = Math.floor(ball.index.count / 6) * 3;
+  ball.clearGroups();
+  ball.addGroup(0, half, 1);
+  ball.addGroup(half, ball.index.count - half, 0);
+  const { groups, index, attributes: { position } } = coarsen(ball, 0.125);
+  assert.deepEqual(groups.map((g) => g.materialIndex), [1, 0]);
+  assert.deepEqual([groups[0].start, groups[1].start, groups[1].start + groups[1].count], [0, groups[0].count, index.count]);
+  const side = ({ start, count }) => Math.sign(Array.from({ length: count }, (_, i) => position.getY(index.getX(start + i))).reduce((a, b) => a + b));
+  assert.deepEqual(groups.map(side), [1, -1]);
+});

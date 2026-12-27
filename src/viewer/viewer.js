@@ -61,6 +61,9 @@ export class Viewer {
     this.look = null; // what was drawn last (lookOf)
     this.slowFrames = 0; // in a row; from 3 on it's too slow for all the detail
     this.coarse = false; // the last frame was a simpler one
+    this.movingDetail = 600; // how many details fit across what's shown in a simpler one. Infinity: never simpler
+    this.previewUntil = 0; // see previewMoving
+    this.previewDue = false;
     this.shadowsOf = null; // what the shadows were drawn from (lookOf)
     this.coarseShadows = false;
     container.appendChild(this.renderer.domElement);
@@ -165,6 +168,8 @@ export class Viewer {
     // Same trick for the wheel: over a joint it turns the joint instead of zooming.
     container.addEventListener('wheel', (e) => this.handleWheel(e), { capture: true, passive: false, signal });
     this.wheel = null; // { robot, joint, timer } while scrolling a joint
+    // On Linux a middle click pastes the selected text, into the page's text field even when the click is here.
+    for (const type of ['mouseup', 'auxclick']) container.addEventListener(type, (e) => e.button === 1 && e.preventDefault(), { signal });
     el.addEventListener('pointermove', (e) => this.handleMove(e));
     el.addEventListener('pointerup', (e) => this.handleUp(e));
     el.addEventListener('pointercancel', (e) => this.handleUp(e));
@@ -559,21 +564,29 @@ export class Viewer {
       this.movedAt = now;
     }
     this.movedLast = !same;
-    if (!always && same && now - this.drawnAt < (this.slowFrames >= 3 ? REDRAW * 5 : REDRAW) && !(this.coarse && now - this.movedAt > STILL)) return;
+    const preview = now < this.previewUntil;
+    if (!always && same && now - this.drawnAt < (this.slowFrames >= 3 ? REDRAW * 5 : REDRAW) && !this.previewDue && !(this.coarse && !preview && now - this.movedAt > STILL)) return;
+    this.previewDue = false;
     this.look = look;
     this.drawnAt = now;
-    this.coarse = !always && !same && this.slowFrames >= 3;
+    this.coarse = !always && this.movingDetail < Infinity && (preview || (!same && this.slowFrames >= 3));
     if (look.shadows !== this.shadowsOf || (this.coarseShadows && !this.coarse)) {
       this.renderer.shadowMap.needsUpdate = true;
       this.shadowsOf = look.shadows;
       this.coarseShadows = this.coarse;
     }
     const draw = () => this.renderer.render(this.scene, camera);
-    if (this.coarse) drawCoarse(this.scene, this.sceneSize, draw);
+    if (this.coarse) drawCoarse(this.scene, this.sceneSize / this.movingDetail, draw);
     else draw();
     this.labels.render(this.scene, camera);
     const { calls, triangles } = this.renderer.info.render;
     this.frameLog?.add({ at: now, ms: performance.now() - now, calls, triangles, coarse: this.coarse });
+  }
+
+  /** Show for a moment how it looks while moving on a computer that's too slow for all of it. */
+  previewMoving() {
+    this.previewUntil = performance.now() + 1500;
+    this.previewDue = true;
   }
 
   /** Keep near/far proportional to the viewing distance (small robots and big maps). */

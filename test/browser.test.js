@@ -22,6 +22,7 @@ const FILES = {
     <image href="nope.png" width="1" height="1" onerror="top.ran = 3"/><a href="java&#10;script:top.ran=4"><rect id="chip" width="9" height="9"/></a>
     <foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" srcdoc="&lt;script&gt;top.ran = 5&lt;/script&gt;"/></foreignObject></svg>`,
 };
+FILES['parser.js'] = fs.readFileSync(new URL('../src/urdf/parser.js', import.meta.url), 'utf8');
 const STL = 'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n';
 
 // Runs in the page
@@ -94,12 +95,72 @@ async function inPage() {
     gc();
     return old.filter((r) => r.deref()).length <= 1;
   });
+
+  const { parseURDF } = await import('/parser.js');
+  for (const [type, warns] of [['fixed', false], ['floating', false], ['revolute', true], ['planar', true]]) {
+    const { model, diagnostics } = parseURDF(`<robot name="r"><link name="a"/><link name="b"/><joint name="j" type="${type}"><parent link="a"/><child link="b"/><axis xyz="0 0 0"/></joint></robot>`);
+    if (diagnostics.some((d) => d.message.includes('axis')) !== warns) wrong.push(`a zero axis on a ${type} joint: ${warns ? 'no ' : ''}warning`);
+    if (model.joints.get('j').axis.join() !== '1,0,0') wrong.push(`a ${type} joint keeps a zero axis`);
+  }
+
+  const { DEFAULT_DISPLAY, Measure, MeshLibrary, RobotView, Viewer } = await import('/dist-engine/engine.js');
+  document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+  const viewer = new Viewer(document.body.firstChild);
+  for (const [button, stopped] of [[0, false], [1, true]]) {
+    const event = new MouseEvent('mouseup', { button, bubbles: true, cancelable: true });
+    viewer.renderer.domElement.dispatchEvent(event);
+    if (event.defaultPrevented !== stopped) wrong.push(`button ${button} ${stopped ? 'pastes' : 'is stopped'}`);
+  }
+
+  // A mesh file's own colors, and a material that goes before them
+  const { model } = parseURDF('<robot name="r"><link name="a"><visual><geometry><box size="1 1 1"/></geometry></visual></link><link name="b"/><joint name="j" type="fixed"><parent link="a"/><child link="b"/></joint></robot>');
+  const plain = new RobotView(model, new MeshLibrary(), { display: { ...DEFAULT_DISPLAY } });
+  const box = plain.links.get('a').visual.children[0].children[0];
+  const own = box.clone();
+  own.material = box.material.clone();
+  own.material.color.set('#00ff00');
+  const colorWith = (material) => {
+    const lib = new MeshLibrary();
+    lib.get = () => ({ state: 'ok', value: { kind: 'object', object: own, ownMaterials: true } });
+    const [visual] = model.links.get('a').visuals;
+    model.links.get('a').visuals = [{ ...visual, geometry: { type: 'mesh', filename: 'a.dae', scale: [1, 1, 1] }, material }];
+    const view = new RobotView(model, lib, { display: { ...DEFAULT_DISPLAY } });
+    model.links.get('a').visuals = [visual];
+    let color = '';
+    view.links.get('a').visual.traverse((o) => { if (o.isMesh) color = o.material.color.getHexString(); });
+    return color;
+  };
+  if (colorWith({ color: [1, 0, 0, 1] }) !== '00ff00') wrong.push("a mesh lost its file's color");
+  if (colorWith({ color: [1, 0, 0, 1], recolored: true }) !== 'ff0000') wrong.push('a recolored material is not shown');
+
+  // Pointing at a flat face of very many triangles
+  const big = new box.geometry.constructor(1, 1, 1, 310, 310, 1);
+  const { start, count } = big.groups[4];
+  big.setIndex([...big.index.array.slice(start, start + count)]);
+  big.clearGroups();
+  box.geometry = big;
+  viewer.scene.add(plain.root);
+  viewer.setRobots([plain]);
+  viewer.controls.target.set(0, 0, 0);
+  viewer.camera.position.set(0.2, -0.2, 3);
+  const measure = new Measure(viewer, {});
+  measure.setEnabled(true);
+  viewer.render(true);
+  const r = viewer.renderer.domElement.getBoundingClientRect();
+  try {
+    measure.hover(r.left + 300, r.top + 200);
+    if (measure.hovered?.type !== 'face') wrong.push(`a big face is a ${measure.hovered?.type}`);
+  } catch (e) {
+    wrong.push(`a big face: ${e.message}`);
+  }
+  viewer.dispose();
   await fetch('/report', { method: 'POST', body: JSON.stringify(wrong) });
 }
 
 test('in a browser', { skip: !browser && 'there is no browser', timeout: 60000 }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), '3dview-browser-'));
   await build({ logLevel: 'error', build: { outDir: path.join(tmp, 'dist'), emptyOutDir: true } });
+  await build({ logLevel: 'error', mode: 'engine', build: { outDir: path.join(tmp, 'dist-engine'), emptyOutDir: true } });
   FILES[''] = `<!DOCTYPE html><body></body><script type="module">import '/dist/3dview.js'; import '/dist/image.js'; (${inPage})().catch((e) => fetch('/report', { method: 'POST', body: JSON.stringify([e.stack]) }));</script>`;
   let done;
   let late = false;
@@ -107,7 +168,7 @@ test('in a browser', { skip: !browser && 'there is no browser', timeout: 60000 }
   const server = http.createServer((req, res) => {
     const name = req.url.slice(1);
     if (name === 'late') late = true;
-    const file = name.startsWith('dist/') ? path.join(tmp, path.normalize(name)) : null;
+    const file = /^dist(-engine)?\//.test(name) ? path.join(tmp, path.normalize(name)) : null;
     const text = file && fs.existsSync(file) ? fs.readFileSync(file) : name === 'late.stl' && late ? STL : FILES[name];
     if (name === 'report') {
       let body = '';

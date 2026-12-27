@@ -110,6 +110,8 @@ export class MeshLibrary {
       const old = this.blobUrls.get(lower);
       if (old) URL.revokeObjectURL(old);
       this.blobUrls.delete(lower);
+      this.textures?.get(`file:${lower}`)?.dispose();
+      this.textures?.delete(`file:${lower}`);
     }
     // Previously-missing meshes may resolve now.
     for (const [key, entry] of this.cache) if (entry.state !== 'ok' || key.startsWith('file:')) this.cache.delete(key);

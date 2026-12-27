@@ -163,6 +163,8 @@ export class Viewer {
     // Same trick for the wheel: over a joint it turns the joint instead of zooming.
     container.addEventListener('wheel', (e) => this.handleWheel(e), { capture: true, passive: false, signal });
     this.wheel = null; // { robot, joint, timer } while scrolling a joint
+    // On Linux a middle click pastes the selected text, into the page's text field even when the click is here.
+    for (const type of ['mouseup', 'auxclick']) container.addEventListener(type, (e) => e.button === 1 && e.preventDefault(), { signal });
     el.addEventListener('pointermove', (e) => this.handleMove(e));
     el.addEventListener('pointerup', (e) => this.handleUp(e));
     el.addEventListener('pointercancel', (e) => this.handleUp(e));

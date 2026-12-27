@@ -148,7 +148,7 @@ export class Picker {
     }
     if (surface.type === 'curved') return exact;
     const triangles = [...surface.tris].flatMap((t) => [0, 1, 2].map((i) => local(topo.points[topo.corners[t * 3 + i]])));
-    const key = `${id} surface ${Math.min(...surface.tris)}`;
+    const key = `${id} surface ${surface.tris.values().next().value}`;
     if (surface.type === 'cylinder') return { ...base, type: 'cylinder', at, a: local(surface.a), b: local(surface.b), radius: surface.radius * scale, triangles, key };
     // From the corners, as a stretched mesh turns its normals.
     const big = triangles.slice(0, 3);

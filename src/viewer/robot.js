@@ -253,7 +253,7 @@ export class RobotView {
         const holder = new THREE.Group();
         holder.scale.set(...geo.scale);
         g.add(holder);
-        this.attachMesh(holder, geo.filename, mat, kind, !!el.material?.color, pending);
+        this.attachMesh(holder, geo.filename, mat, kind, el.material, pending);
         return g;
       }
     }
@@ -276,7 +276,8 @@ export class RobotView {
     return mat;
   }
 
-  attachMesh(holder, filename, mat, kind, hasUrdfColor, pending) {
+  /** A mesh file's own colors go before the URDF's (exporters write white there), unless the material says `recolored`. */
+  attachMesh(holder, filename, mat, kind, material, pending) {
     const entry = this.meshLib.get(filename);
     const fill = () => {
       if (this.disposed) return;
@@ -287,7 +288,7 @@ export class RobotView {
       const v = entry.value;
       let obj;
       if (v.kind === 'geometry') {
-        if (v.geometry.hasColors && !hasUrdfColor && kind === 'visual') {
+        if (v.geometry.hasColors && !material?.color && kind === 'visual') {
           mat.vertexColors = true;
           mat.color.set(0xffffff);
         }
@@ -297,7 +298,7 @@ export class RobotView {
         obj = v.object.clone(true);
         obj.traverse((o) => {
           if (!o.isMesh) return;
-          if (kind === 'visual' && v.ownMaterials) {
+          if (kind === 'visual' && v.ownMaterials && !material?.recolored) {
             const cloneMat = (src) => {
               const c = src.clone();
               c.userData.baseOpacity = src.opacity;

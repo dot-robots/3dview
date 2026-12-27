@@ -31,13 +31,16 @@ export const DEFAULT_DISPLAY = {
   masses: false, // each part's mass at its center of mass, and in its color (masses.js)
   inertias: false, // a solid box for each part that's as hard to turn as it is (masses.js)
   density: false, // a heat map of how tightly packed the triangles are, in place of the materials (density.js)
+  heatCells: 192, // its resolution: cells along the longest side. heat.cells is what it became
   heatKeep: { from: 0, to: 1, rest: 0 }, // which colors of it are drawn, and how much of the others
   wire: 'off', // the edges of the triangles: 'plain', or 'colors' for those the surface would have
   opacity: 1,
   markerScale: 1,
 };
 
-function applyOrigin(obj, origin) {
+const COLLISION_OPACITY = 0.35;
+
+export function applyOrigin(obj, origin) {
   obj.position.set(...origin.xyz);
   // URDF rpy = fixed-axis roll/pitch/yaw = R = Rz(yaw) * Ry(pitch) * Rx(roll)
   obj.quaternion.setFromEuler(new THREE.Euler(origin.rpy[0], origin.rpy[1], origin.rpy[2], 'ZYX'));
@@ -143,6 +146,7 @@ export class RobotView {
     this.masses = null; // see linkMasses, while display.masses is on
     this.inertias = null; // see linkInertias, while display.inertias is on
     this.heat = null; // see showDensity, while display.density is on
+    this.shapeLooks = {}; // see setShapeLooks
     this.clashing = null; // names of the links that collide, which are see-through
     this.comMarker = null;
     this.links = new Map();
@@ -154,14 +158,7 @@ export class RobotView {
     this.highlighted = null;
     this.activeJoint = null;
     this.disposed = false;
-    this.collisionMaterial = new THREE.MeshStandardMaterial({
-      color: 0xc73737,
-      transparent: true,
-      opacity: 0.35,
-      depthWrite: false,
-      roughness: 0.8,
-    });
-    this.flatCollisionMaterial = Object.assign(this.collisionMaterial.clone(), { flatShading: true, color: this.collisionMaterial.color }); // changes color along
+    this.collisionColor = new THREE.Color(DOT_RED); // the same one in all their materials: they change color together
 
     const pending = [];
     this.build(pending);
@@ -193,8 +190,13 @@ export class RobotView {
       const collision = new THREE.Group();
       visual.userData.pick = { kind: 'link', name };
       collision.userData.pick = { kind: 'link', name, collision: true };
-      for (const v of link.visuals) visual.add(this.buildGeometry(v, 'visual', pending));
-      for (const c of link.collisions) collision.add(this.buildGeometry(c, 'collision', pending));
+      const add = (group, kind) => (el, i) => {
+        const shape = this.buildGeometry(el, kind, pending);
+        shape.userData.shape = `${name} ${kind} ${i}`;
+        group.add(shape);
+      };
+      link.visuals.forEach(add(visual, 'visual'));
+      link.collisions.forEach(add(collision, 'collision'));
 
       const frame = createFrameTriad();
       frame.userData.pick = { kind: 'frame', name };
@@ -240,7 +242,7 @@ export class RobotView {
     applyOrigin(g, el.origin);
     const geo = el.geometry;
     if (!geo) return g;
-    const mat = kind === 'visual' ? this.visualMaterial(el.material) : this.collisionMaterial;
+    const mat = kind === 'visual' ? this.visualMaterial(el.material) : this.collisionMaterial();
 
     let geometry = null;
     switch (geo.type) {
@@ -274,6 +276,11 @@ export class RobotView {
     return g;
   }
 
+  collisionMaterial() {
+    const look = { transparent: true, opacity: COLLISION_OPACITY, depthWrite: false, roughness: 0.8 };
+    return Object.assign(new THREE.MeshStandardMaterial(look), { color: this.collisionColor });
+  }
+
   visualMaterial(m) {
     const rgba = m?.color || (m?.texture ? [1, 1, 1, 1] : DEFAULT_VISUAL_RGBA);
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
@@ -299,8 +306,8 @@ export class RobotView {
           mat.vertexColors = true;
           mat.color.set(0xffffff);
         }
-        if (v.flat && kind === 'visual') mat.flatShading = true;
-        obj = new THREE.Mesh(v.geometry, v.flat && kind === 'collision' ? this.flatCollisionMaterial : mat);
+        if (v.flat) mat.flatShading = true;
+        obj = new THREE.Mesh(v.geometry, mat);
       } else {
         obj = v.object.clone(true);
         obj.traverse((o) => {
@@ -325,10 +332,8 @@ export class RobotView {
         }
       });
       holder.add(obj);
-      if (kind === 'visual') {
-        this.applyOpacity(obj);
-        this.applyPartColors(obj);
-      }
+      this.applyOpacity(obj);
+      if (kind === 'visual') this.applyPartColors(obj);
       if (this.highlighted?.kind === 'link') this.setLinkHighlight(this.highlighted.name, true);
     };
     if (entry.state === 'loading') pending.push(entry.promise.then(fill));
@@ -514,6 +519,25 @@ export class RobotView {
     this.applyDisplay();
   }
 
+  /**
+   * Looks of single shapes that go before the general ones, in place of all earlier ones.
+   * looks: { '<link> visual 0': 0.4, '<link> collision 1': 0 }, by their place in the URDF: opacity, where 0 is hidden
+   */
+  setShapeLooks(looks) {
+    this.shapeLooks = { ...looks };
+    this.applyDisplay();
+  }
+
+  /** How solid the shape of a mesh is drawn, apart from its material's own alpha. */
+  opacityOf(mesh) {
+    let shape = mesh;
+    while (shape && !shape.userData.shape) shape = shape.parent;
+    const look = this.shapeLooks[shape?.userData.shape];
+    if (look !== undefined) return look;
+    if (!isVisualMesh(mesh)) return COLLISION_OPACITY;
+    return this.display.opacity * (this.clashing?.has(partOf(mesh)) ? 0.3 : 1);
+  }
+
   clearMasses() {
     for (const l of this.links.values()) {
       if (!l.mass) continue;
@@ -574,7 +598,7 @@ export class RobotView {
   showDensity() {
     const on = this.display.density && this.display.wire !== 'plain';
     this.heat?.keep(this.display.heatKeep);
-    if (on === !!this.heat) return;
+    if (on === !!this.heat && (!on || this.heat.wanted === this.display.heatCells)) return;
     const lit = this.highlighted;
     this.highlight(null); // that's in the materials
     this.clearDensity();
@@ -582,7 +606,7 @@ export class RobotView {
       const meshes = [];
       const size = this.visualBounds().getSize(new THREE.Vector3());
       for (const l of this.links.values()) l.visual.traverse((o) => o.isMesh && meshes.push(o));
-      this.heat = showDensity(meshes, Math.max(size.x, size.y, size.z));
+      this.heat = showDensity(meshes, Math.max(size.x, size.y, size.z), this.display.heatCells);
       this.heat.keep(this.display.heatKeep);
     }
     this.highlight(lit);
@@ -594,9 +618,16 @@ export class RobotView {
     this.showMasses();
     this.showInertias();
     const pin = this.pin;
+    const show = (group, on) => {
+      for (const shape of group.children) {
+        const look = this.shapeLooks[shape.userData.shape];
+        shape.visible = look === undefined ? on : look > 0;
+      }
+      group.visible = on || group.children.some((shape) => shape.visible);
+    };
     for (const [name, l] of this.links) {
-      l.visual.visible = d.links;
-      l.collision.visible = d.collision || pin.collision === name || (this.clashShapes === 'collision' && !!this.clashing?.has(name));
+      show(l.visual, d.links);
+      show(l.collision, d.collision || pin.collision === name || (this.clashShapes === 'collision' && !!this.clashing?.has(name)));
       l.frame.visible = d.frames || pin.frame === name;
       l.label.visible = d.names && (d.frames || d.links);
     }
@@ -606,7 +637,7 @@ export class RobotView {
       j.label.visible = d.names && d.joints;
       j.connection.group.visible = d.connections;
     }
-    this.applyOpacity(this.root);
+    for (const l of this.links.values()) for (const group of [l.visual, l.collision]) this.applyOpacity(group);
     for (const l of this.links.values()) this.applyPartColors(l.visual);
   }
 
@@ -639,7 +670,7 @@ export class RobotView {
     this.clashing = links;
     this.clashShapes = shapes;
     // Collision shapes are red, as the overlap is: blue while they're what is checked.
-    this.collisionMaterial.color.set(links && shapes === 'collision' ? 0x2f6fd0 : DOT_RED);
+    this.collisionColor.set(links && shapes === 'collision' ? 0x2f6fd0 : DOT_RED);
     this.applyDisplay();
   }
 
@@ -743,8 +774,8 @@ export class RobotView {
 
   applyOpacity(root) {
     root.traverse((o) => {
-      if (!o.isMesh || !isVisualMesh(o)) return;
-      const op = this.display.opacity * (this.clashing?.has(partOf(o)) ? 0.3 : 1);
+      if (!o.isMesh) return;
+      const op = this.opacityOf(o);
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) {
         const base = m.userData.baseOpacity ?? 1;
@@ -755,7 +786,7 @@ export class RobotView {
         m.opacity = opacity;
         m.depthWrite = !transparent;
       }
-      o.castShadow = op > 0.35;
+      o.castShadow = op > 0.35 && isVisualMesh(o);
     });
   }
 

@@ -32,7 +32,6 @@ class ModelView {
     this.root.name = name;
     this.root.userData.pick = { kind: 'link', name };
     this.root.add(object);
-    this.display = { opacity: 1, links: true };
     this.joints = new Map();
     this.nodes = [];
     let n = 0;
@@ -50,6 +49,7 @@ class ModelView {
   highlight() {}
   setActiveJoint() {}
   findDriveJoint() { return null; }
+  opacityOf() { return 1; }
 }
 
 export class Scene {

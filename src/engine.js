@@ -5,6 +5,7 @@ export { RobotView, DEFAULT_DISPLAY, jointLimits, softLimits } from './viewer/ro
 export { CollisionCheck } from './viewer/collisions.js';
 export { NAVIGATION } from './viewer/navigation.js';
 export { SectionView } from './viewer/section.js';
+export { OriginHandle } from './viewer/origin-handle.js';
 export { Measure } from './viewer/measure.js';
 export { Align } from './viewer/align.js';
 export { HEAT_COLORS } from './viewer/density.js';

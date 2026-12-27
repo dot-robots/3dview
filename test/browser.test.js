@@ -17,11 +17,13 @@ const FILES = {
   'loop.urdf': `<robot name="loop"><link name="base">${box}</link><link name="b"/><link name="c"/>${joint('j1', 'b', 'c', 'fixed')}${joint('j2', 'c', 'b', 'fixed')}</robot>`,
   'late.urdf': '<robot name="late"><link name="base"><visual><geometry><mesh filename="late.stl"/></geometry></visual></link></robot>',
   'look.yaml': 'model: arm.urdf\nshow: [limits]\nparts:\n  fore: {opacity: 0.3, hover: {joints: {elbwo: 1}, view: {fit: foree}}}\n',
+  'lines.yaml': 'model: arm.urdf\nshow: [connections]\nview: {from: [3, 0, 1.5], to: [0, 0, 1.5]}\n',
   'two.yaml': 'models: {left: arm.urdf, right: {src: arm.urdf, position: [0, 2, 0]}}\njoints: {elbow: 45}\n',
   'bad.svg': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="top.ran = 1"><script>top.ran = 2</script>
     <image href="nope.png" width="1" height="1" onerror="top.ran = 3"/><a href="java&#10;script:top.ran=4"><rect id="chip" width="9" height="9"/></a>
     <foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" srcdoc="&lt;script&gt;top.ran = 5&lt;/script&gt;"/></foreignObject></svg>`,
 };
+FILES['parser.js'] = fs.readFileSync(new URL('../src/urdf/parser.js', import.meta.url), 'utf8');
 const STL = 'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n';
 
 // Runs in the page
@@ -65,6 +67,42 @@ async function inPage() {
   await until('markers are light on a dark page', () => inks().has('eeeeee') && !inks().has('000000'));
   document.body.style.color = '';
 
+  // The lines between frames: base to shoulder (z 0 to 1), shoulder to elbow (z 1 to 2)
+  el = await open('<dot-3dview src="lines.yaml" style="display:block;width:600px;height:400px"></dot-3dview>');
+  {
+    const { viewer } = el;
+    const arm = el.scene.views[0];
+    viewer.render(performance.now(), true);
+    const at = (z, dx = 0) => {
+      arm.root.updateWorldMatrix(true, true);
+      const p = viewer.camera.position.clone().set(0, 0, z).project(viewer.camera);
+      const r = viewer.renderer.domElement.getBoundingClientRect();
+      return [r.left + ((p.x + 1) / 2) * r.width + dx, r.top + ((1 - p.y) / 2) * r.height];
+    };
+    const clicked = (z, dx) => {
+      let got = null;
+      viewer.onClick = (pick) => { got = pick; };
+      const [x, y] = at(z, dx);
+      viewer.down = { x, y, button: 0 };
+      viewer.handleUp({ clientX: x, clientY: y });
+      return got && `${got.kind} ${got.name}${got.line ? ' line' : ''}`;
+    };
+    const expect = (what, got, right) => got !== right && wrong.push(`${what}: ${got}, not ${right}`);
+    // The boxes are around their frames: at z 1.7 the line from the shoulder (upper) runs inside the box of fore.
+    expect('a line on a slide', clicked(1.7), 'link fore');
+    viewer.pickLines = true;
+    expect('a line in a mesh', clicked(1.7), 'link upper line');
+    expect('the line below it', clicked(0.7), 'link base line');
+    expect('5 px beside a line', clicked(1.7, 5), 'link upper line');
+    expect('beside a line', clicked(1.7, 12), 'link fore');
+    expect('beside the robot', clicked(1.7, 150), null);
+    if (viewer.pick(...at(1.7)).line) wrong.push('a plain pick finds a line');
+    arm.setDisplay({ ...arm.display, connections: false });
+    expect('a hidden line', clicked(1.7), 'link fore');
+    arm.setDisplay({ ...arm.display, connections: true, joints: true, links: false });
+    expect('a joint on a line', clicked(1), 'joint shoulder');
+  }
+
   el = await open('<dot-3dview src="two.yaml"></dot-3dview>');
   const elbows = el.scene.views.map((v) => v.values.get('elbow').toFixed(3));
   if (elbows.join() !== '0.785,0.785') wrong.push(`two robots are at ${elbows}`);
@@ -94,12 +132,238 @@ async function inPage() {
     gc();
     return old.filter((r) => r.deref()).length <= 1;
   });
+
+  // Looks of single shapes
+  const { parseURDF } = await import('/parser.js');
+  {
+    const { RobotView, MeshLibrary, DEFAULT_DISPLAY, Viewer } = await import('/dist-engine/engine.js');
+    document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+    const viewer = new Viewer(document.body.firstChild);
+    const shape = (kind, x, inside = '<box size="0.4 0.4 0.4"/>') => `<${kind}><origin xyz="0 ${x} 0"/><geometry>${inside}</geometry></${kind}>`;
+    const { model } = parseURDF(`<robot name="r"><link name="a">${shape('visual', -1)}${shape('visual', 0)}${shape('collision', 1)}${shape('collision', 2)}${shape('collision', 3, '<mesh filename="late.stl"/>')}</link></robot>`);
+    const lib = new MeshLibrary();
+    let load;
+    const entry = { state: 'loading', promise: new Promise((resolve) => { load = resolve; }) };
+    lib.get = () => entry;
+    const view = new RobotView(model, lib, { display: { ...DEFAULT_DISPLAY } });
+    viewer.setRobots([view]);
+    viewer.scene.add(view.root);
+    const { visual, collision } = view.links.get('a');
+    const look = (group, i) => {
+      let mesh = null;
+      group.children[i].traverse((o) => { mesh = o.isMesh ? o : mesh; });
+      let shown = true;
+      for (let o = mesh; o; o = o.parent) shown &&= o.visible;
+      return shown ? `${+mesh.material.opacity.toFixed(3)}${mesh.material.transparent ? '' : ' solid'}${mesh.castShadow ? ' shadow' : ''}` : 'hidden';
+    };
+    const expect = (what, right) => {
+      const got = [look(visual, 0), look(visual, 1), look(collision, 0), look(collision, 1)].join(', ');
+      if (got !== right) wrong.push(`${what}: ${got}, not ${right}`);
+    };
+    const normal = '1 solid shadow, 1 solid shadow, hidden, hidden';
+    expect('no looks', normal);
+    const looks = { 'a visual 0': 0.4, 'a visual 1': 0, 'a collision 0': 0.6, 'a collision 2': 0.7, 'nope visual 9': 1 };
+    view.setShapeLooks(looks);
+    const single = '0.4 shadow, hidden, 0.6, hidden';
+    expect('looks', single);
+    const pickAt = (y) => {
+      viewer.camera.position.set(6, 1, 0);
+      viewer.controls.target.set(0, 1, 0);
+      viewer.render(performance.now(), true);
+      const p = viewer.camera.position.clone().set(0.2, y, 0).project(viewer.camera);
+      const r = viewer.renderer.domElement.getBoundingClientRect();
+      return viewer.pick(r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height);
+    };
+    if (!pickAt(-1) || pickAt(0) || !pickAt(1)?.collision || pickAt(2)) wrong.push('picking goes by something else than what is shown');
+    for (const display of [{ opacity: 0.3 }, { partColors: true }, { partColors: false }, { density: true }, { density: false }, { wire: 'colors' }, { wire: 'off' }]) {
+      view.setDisplay(display);
+      expect(JSON.stringify(display), single);
+    }
+    view.setClashing(new Set(['a']), 'collision');
+    expect('a collision', '0.4 shadow, hidden, 0.6, 0.35');
+    view.setClashing(null);
+    view.highlight({ kind: 'link', name: 'a' });
+    view.highlight(null);
+    entry.state = 'ok';
+    entry.value = { kind: 'geometry', geometry: visual.children[0].children[0].geometry, flat: true };
+    load();
+    await view.ready;
+    expect('after loading', single);
+    if (look(collision, 2) !== '0.7') wrong.push(`a mesh that loaded later: ${look(collision, 2)}`);
+    view.setDisplay({ links: false });
+    view.setShapeLooks({ 'a visual 1': 1 });
+    expect('one of the hidden links', 'hidden, 1 solid shadow, hidden, hidden');
+    view.setDisplay({ links: true, collision: true });
+    view.setShapeLooks({});
+    expect('back, at 0.3', '0.3, 0.3, 0.35, 0.35');
+    view.setDisplay({ opacity: 1, collision: false });
+    expect('back to normal', normal);
+    viewer.dispose();
+  }
+
+  // Dragging an <origin>
+  {
+    const { OriginHandle, RobotView, MeshLibrary, DEFAULT_DISPLAY, Viewer } = await import('/dist-engine/engine.js');
+    document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+    let clicks = 0;
+    const viewer = new Viewer(document.body.firstChild, { onClick: () => { clicks += 1; } });
+    const canvas = viewer.renderer.domElement;
+    canvas.setPointerCapture = () => {}; // these pointers aren't real
+    const box = '<geometry><box size="0.4 0.4 0.4"/></geometry>';
+    const robot = (xyz, visual = `<visual><origin xyz="0.1 0 0"/>${box}</visual>`) => {
+      const { model } = parseURDF(`<robot name="r"><link name="a"><visual>${box}</visual></link><link name="b">${visual}</link>
+        <joint name="j" type="revolute"><parent link="a"/><child link="b"/><origin xyz="${xyz}" rpy="0.1 0.2 0.3"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="1" velocity="1"/></joint></robot>`);
+      const view = new RobotView(model, new MeshLibrary(), { display: { ...DEFAULT_DISPLAY } });
+      view.setValue('j', 1);
+      viewer.robot?.root.removeFromParent();
+      viewer.scene.add(view.root);
+      viewer.setRobots([view]);
+      return view;
+    };
+    const look = (...from) => {
+      viewer.controls.target.set(0, 0, 0);
+      viewer.camera.position.set(...from);
+      viewer.render(performance.now(), true);
+    };
+    const client = (p) => {
+      const r = canvas.getBoundingClientRect();
+      const s = viewer.toScreen(p);
+      return { clientX: r.left + s.x, clientY: r.top + s.y, target: canvas, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' };
+    };
+    const near = (what, got, right, off = 0.004) => right.some((v, i) => Math.abs(got[i] - v) > off) && wrong.push(`${what}: ${got}, not ${right}`);
+    const same = (what, got, right) => JSON.stringify(got) !== JSON.stringify(right) && wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(right)}`);
+
+    let changes = [];
+    let done = [];
+    let gone = 0;
+    const h = new OriginHandle(viewer, { onChange: (v) => changes.push(v), onDone: (v) => done.push(v), onGone: () => { gone += 1; } });
+    let view = robot('0.5 0.2 0.3');
+    look(3, -4, 2.5);
+    h.show({ kind: 'joint', name: 'j' }, 'move');
+    viewer.render(performance.now(), true);
+    near('the handle is at the joint', h.group.position.toArray(), [0.5, 0.2, 0.3], 1e-9);
+    const grab = (i, px = 50) => h.follow() ?? h.center.clone().addScaledVector(h.axes[i], px * viewer.metersPerPixel(h.center));
+    const drag = (from, to, release = 'pointerup') => {
+      viewer.handleDown(client(from));
+      const steps = Array.isArray(to) ? to : [from.clone().lerp(to, 0.5), to];
+      for (const p of steps) viewer.handleMove(client(p));
+      const last = { ...client(steps.at(-1)), type: release };
+      if (release) viewer.handleUp(last);
+      return last;
+    };
+    const along = (i, d) => grab(i).addScaledVector(h.axes[i], d);
+    drag(grab(0), along(0, 0.2));
+    near('x', done[0].xyz, [0.7, 0.2, 0.3]);
+    same('y, z and the turn stay', [done[0].xyz.slice(1), done[0].rpy], [[0.2, 0.3], [0.1, 0.2, 0.3]]);
+    near('the joint moves along', view.joints.get('j').origin.position.toArray(), done[0].xyz, 1e-9);
+    same('done once', done.length, 1);
+    if (changes.length < 2) wrong.push('no changes while dragging');
+    h.snap = { move: 0.1, turn: Math.PI / 2 };
+    drag(grab(2), along(2, -0.13));
+    same('z snaps', done[1].xyz[2], 0.2);
+
+    const clicked = client(grab(1));
+    viewer.handleDown(clicked);
+    viewer.handleUp({ ...clicked, type: 'pointerup' });
+    same('a click on it', [clicks, done.length, viewer.controls.enabled], [0, 2, true]);
+
+    const before = structuredClone(h.value);
+    let heard = 0;
+    const listener = () => { heard += 1; };
+    window.addEventListener('keydown', listener);
+    const last = drag(grab(1), along(1, 0.4), null);
+    if (h.value.xyz[1] === before.xyz[1]) wrong.push('y did not move');
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    viewer.handleUp({ ...last, type: 'pointerup' });
+    same('Escape', [h.value, done.length, heard, viewer.controls.enabled, clicks], [before, 2, 0, true, 0]);
+    near('Escape puts the joint back', view.joints.get('j').origin.position.toArray(), before.xyz, 1e-9);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    same('Escape later', heard, 1);
+    window.removeEventListener('keydown', listener);
+    drag(grab(1), along(1, 0.4), 'pointercancel');
+    same('a pointer that is taken away', [h.value, done.length], [before, 2]);
+
+    // Written in the URDF: another RobotView
+    view = robot('0.7 0.2 0.2');
+    viewer.render(performance.now(), true);
+    near('the handle stays', h.group.position.toArray(), [0.7, 0.2, 0.2], 1e-9);
+    same('it is still there', [h.group.visible, gone], [true, 0]);
+
+    // Around: each ring from a point of it to 100° further
+    const around = (i, a) => {
+      const u = h.axes[(i + 1) % 3].clone();
+      u.addScaledVector(h.axes[i], -u.dot(h.axes[i])).normalize();
+      return h.center.clone().addScaledVector(u.applyAxisAngle(h.axes[i], a), [64, 76, 88][i] * viewer.metersPerPixel(h.center));
+    };
+    h.snap = { move: 0, turn: 0 };
+    for (const flat of [false, true]) {
+      viewer.flat = flat;
+      look(4, -2, 3);
+      for (const i of [0, 1, 2]) {
+        h.show({ kind: 'joint', name: 'j' }, 'turn');
+        viewer.render(performance.now(), true);
+        const start = structuredClone(h.value);
+        // From where no other ring is near it
+        const from = Array.from({ length: 36 }, (_, k) => k / 5.73).find((a) => { const e = client(around(i, a)); return h.at(e.clientX, e.clientY) === i; });
+        done = [];
+        drag(around(i, from), Array.from({ length: 10 }, (_, k) => around(i, from + ((k + 1) / 10) * 1.75)));
+        near(`ring ${i}, flat ${flat}`, done[0]?.rpy ?? [], start.rpy.map((v, k) => (k === i ? v + 1.75 : v)), 0.02);
+        same(`ring ${i} leaves the others`, done[0]?.rpy.filter((_, k) => k !== i), start.rpy.filter((_, k) => k !== i));
+        same(`ring ${i} does not move it`, done[0]?.xyz, start.xyz);
+        view = robot('0.7 0.2 0.2');
+        viewer.render(performance.now(), true);
+      }
+    }
+    viewer.flat = false;
+
+    // A ring seen from its side: to the right turns the near side to the right
+    look(0.7, -5, 0.2);
+    done = [];
+    const front = h.center.clone();
+    front.y -= 88 * viewer.metersPerPixel(h.center);
+    const to = front.clone();
+    to.x += 40 * viewer.metersPerPixel(h.center);
+    const e = client(front);
+    h.hot = 2;
+    viewer.handle.start(e.clientX, e.clientY);
+    const f = client(to);
+    h.move(f.clientX, f.clientY);
+    h.end();
+    near('yaw from its side', done[0]?.rpy ?? [], [0.1, 0.2, 0.3 + 40 / 88], 0.03);
+
+    // The same size at any distance, and an arrow that points at the camera is left alone
+    h.show({ kind: 'visual', link: 'b', index: 0 }, 'move');
+    const sizes = [2, 5, 20].map((d) => {
+      look(0, -d, d / 3);
+      const right = h.center.clone().set(1, 0, 0).applyQuaternion(viewer.camera.quaternion);
+      const [p, q] = [h.center, h.center.clone().addScaledVector(right, 88 * h.group.scale.x)].map((v) => viewer.toScreen(v));
+      return Math.hypot(p.x - q.x, p.y - q.y);
+    });
+    near('px', sizes, [88, 88, 88], 5);
+    look(h.center.x, h.center.y - 5, h.center.z);
+    viewer.controls.target.copy(h.center);
+    viewer.camera.position.copy(h.center).addScaledVector(h.axes[0], 5);
+    viewer.render(performance.now(), true);
+    if (!h.isEndOn(0) || h.isEndOn(1)) wrong.push('an arrow at the camera');
+
+    // Not in the robot any more
+    robot('0.7 0.2 0.2', '');
+    viewer.render(performance.now(), true);
+    same('gone', [gone, h.group.visible, viewer.handle], [1, false, null]);
+    viewer.dispose();
+  }
+  for (const [type, warns] of [['fixed', false], ['floating', false], ['revolute', true], ['planar', true]]) {
+    const { model, diagnostics } = parseURDF(`<robot name="r"><link name="a"/><link name="b"/><joint name="j" type="${type}"><parent link="a"/><child link="b"/><axis xyz="0 0 0"/></joint></robot>`);
+    if (diagnostics.some((d) => d.message.includes('axis')) !== warns) wrong.push(`a zero axis on a ${type} joint: ${warns ? 'no ' : ''}warning`);
+    if (model.joints.get('j').axis.join() !== '1,0,0') wrong.push(`a ${type} joint keeps a zero axis`);
+  }
   await fetch('/report', { method: 'POST', body: JSON.stringify(wrong) });
 }
 
 test('in a browser', { skip: !browser && 'there is no browser', timeout: 60000 }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), '3dview-browser-'));
   await build({ logLevel: 'error', build: { outDir: path.join(tmp, 'dist'), emptyOutDir: true } });
+  await build({ logLevel: 'error', mode: 'engine', build: { outDir: path.join(tmp, 'dist-engine'), emptyOutDir: true } });
   FILES[''] = `<!DOCTYPE html><body></body><script type="module">import '/dist/3dview.js'; import '/dist/image.js'; (${inPage})().catch((e) => fetch('/report', { method: 'POST', body: JSON.stringify([e.stack]) }));</script>`;
   let done;
   let late = false;
@@ -107,7 +371,7 @@ test('in a browser', { skip: !browser && 'there is no browser', timeout: 60000 }
   const server = http.createServer((req, res) => {
     const name = req.url.slice(1);
     if (name === 'late') late = true;
-    const file = name.startsWith('dist/') ? path.join(tmp, path.normalize(name)) : null;
+    const file = /^dist(-engine)?\//.test(name) ? path.join(tmp, path.normalize(name)) : null;
     const text = file && fs.existsSync(file) ? fs.readFileSync(file) : name === 'late.stl' && late ? STL : FILES[name];
     if (name === 'report') {
       let body = '';

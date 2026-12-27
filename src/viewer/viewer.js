@@ -6,6 +6,7 @@ import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { setMaxTexture3D } from './density.js';
 import { createFrameTriad } from './markers.js';
 import { NAVIGATION, dragAction } from './navigation.js';
 import { FrameLog } from './frames.js';
@@ -55,6 +56,8 @@ export class Viewer {
     // Renderer -----------------------------------------------------------------------
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const gl = this.renderer.getContext();
+    setMaxTexture3D(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false; // see render
@@ -153,6 +156,8 @@ export class Viewer {
 
     // Interaction -------------------------------------------------------------------------
     this.raycaster = new THREE.Raycaster();
+    this.raycaster.params.Line2 = { threshold: 8 }; // px wider than drawn, both sides together
+    this.pickLines = true; // the lines between frames can be pointed at, clicked and dragged, as their parent link
     this.pointer = null; // last pointer {x, y} in client px
     this.hovered = null;
     this.drag = null;
@@ -204,7 +209,8 @@ export class Viewer {
     this.updateCursor();
   }
 
-  /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end(), click(x, y, pick) => was it for this? }, or null. */
+  /** Something in the scene that can be dragged (see SectionView): { over(x, y, pick), start(x, y), move(x, y), end(), click(x, y, pick) => was it for this? }, or null.
+   * Also, if it has them: leave(), follow() at every frame, and cancel() for a drag that's taken away. */
   setHandle(handle) {
     if (this.holding) this.letGo();
     this.handle = handle;
@@ -544,15 +550,17 @@ export class Viewer {
     if (this.hoverDirty && this.pointer && !this.drag) {
       this.hoverDirty = false;
       const { x, y } = this.pointer;
-      this.overHandle = this.holding || !!this.handle?.over(x, y, this.pick(x, y));
+      const pick = this.pick(x, y);
+      this.overHandle = this.holding || !!this.handle?.over(x, y, pick);
       if (this.overHandle) {
         this.tool?.hover(null);
         this.setHovered(null);
       } else if (this.tool) this.tool.hover(this.pointer.x, this.pointer.y);
-      else this.setHovered(this.pick(this.pointer.x, this.pointer.y));
+      else this.setHovered(this.lineOr(pick, x, y));
     }
     this.updateCursor();
     this.tool?.update();
+    this.handle?.follow?.();
     this.viewAxes?.update(this.camera);
     const camera = this.viewCamera;
     this.scene.updateMatrixWorld();
@@ -621,6 +629,20 @@ export class Viewer {
     return best;
   }
 
+  /** The line between two frames there, as its parent link. It's drawn over the meshes, so it wins over `pick`, unless that's a marker. */
+  lineOr(pick, clientX, clientY) {
+    if (!this.pickLines || (pick && pick.kind !== 'link')) return pick;
+    this.setRay(clientX, clientY);
+    let best = null;
+    for (const robot of this.robots) {
+      for (const j of robot.joints.values()) {
+        const h = j.connection.hit(this.raycaster);
+        if (h && (!best || h.distance < best.distance)) best = { kind: 'link', name: j.data.parent, robot, line: true, point: h.pointOnLine, object: h.object, distance: h.distance };
+      }
+    }
+    return best ?? pick;
+  }
+
   pickRobot(robot) {
     const shown = [];
     robot.root.traverseVisible((o) => shown.push(o));
@@ -640,9 +662,8 @@ export class Viewer {
     }
     // Collision shapes are translucent overlays: they only win when nothing visual was hit.
     const mesh = visual || collision;
-    // When the meshes are see-through, joints/frames inside them win the hover.
-    const seeThrough = robot.display.opacity < 0.95 || !robot.display.links || mesh === collision;
-    if (marker && (!mesh || seeThrough || marker.distance <= mesh.distance)) return marker;
+    // When the mesh is see-through, joints/frames inside it win the hover.
+    if (marker && (!mesh || mesh === collision || robot.opacityOf(mesh.object) < 0.95 || marker.distance <= mesh.distance)) return marker;
     return mesh;
   }
 
@@ -713,19 +734,20 @@ export class Viewer {
       this.handle.start(e.clientX, e.clientY);
       return;
     }
-    const jointName = this.draggableJoint(pick);
+    const grabbed = this.lineOr(pick, e.clientX, e.clientY);
+    const jointName = this.draggableJoint(grabbed);
     if (!jointName) return;
 
     // Start dragging a joint instead of orbiting.
-    const robot = pick.robot;
+    const robot = grabbed.robot;
     this.controls.enabled = false;
     this.renderer.domElement.setPointerCapture(e.pointerId);
     const j = robot.joints.get(jointName);
     const { master, factor } = robot.resolveMimic(jointName);
     // Track the grabbed point in the moving frame so it follows the joint.
     robot.root.updateWorldMatrix(true, true);
-    const grabLocal = j.motion.worldToLocal(pick.point.clone());
-    this.drag = { robot, joint: jointName, master, factor, grabLocal, last: { x: e.clientX, y: e.clientY }, pick };
+    const grabLocal = j.motion.worldToLocal(grabbed.point.clone());
+    this.drag = { robot, joint: jointName, master, factor, grabLocal, last: { x: e.clientX, y: e.clientY }, pick: grabbed };
     robot.highlight({ kind: 'joint', name: jointName });
     robot.setActiveJoint(jointName);
     this.updateCursor();
@@ -765,6 +787,7 @@ export class Viewer {
     const down = this.down;
     this.down = null;
     this.heldButtons = 0;
+    if (this.holding && e.type === 'pointercancel') this.handle.cancel?.();
     if (this.holding) this.letGo();
     if (this.drag) {
       const { joint, robot } = this.drag;
@@ -781,7 +804,7 @@ export class Viewer {
       if (this.tool) this.tool.click(e.clientX, e.clientY);
       else {
         const pick = this.pick(e.clientX, e.clientY);
-        if (!this.handle?.click(e.clientX, e.clientY, pick)) this.onClick(pick);
+        if (!this.handle?.click(e.clientX, e.clientY, pick)) this.onClick(this.lineOr(pick, e.clientX, e.clientY));
       }
     }
   }

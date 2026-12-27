@@ -261,7 +261,8 @@ export function parseURDF(text) {
     let axis = vec(axisEl, 'xyz', 3, [1, 0, 0]);
     const len = Math.hypot(...axis);
     if (len < 1e-9) {
-      warn(axisEl, 'Joint axis must not be zero; using "1 0 0".');
+      // Fixed and floating joints don't use it, and SolidWorks writes a zero one for every fixed joint.
+      if (type !== 'fixed' && type !== 'floating') warn(axisEl, 'Joint axis must not be zero; using "1 0 0".');
       axis = [1, 0, 0];
     } else {
       axis = axis.map((v) => v / len);

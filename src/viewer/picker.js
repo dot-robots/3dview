@@ -9,6 +9,7 @@ import { WORLD, WorldGuides, worldAt } from './world.js';
 
 const SNAP = 10; // px
 const FRAME_SNAP = 40;
+const EDGE = 1; // px, light around a dot: it's on a face of the same color
 /** What a click picks: whatever is there (faces, edges, corners, holes), only whole faces, one triangle, the exact point, or a link's frame. */
 export const PICK_MODES = ['any', 'face', 'triangle', 'point', 'frame'];
 export const COLORS = { mark: 0xc026d3, hover: 0xe879f9, active: 0x2f6fd0, axes: [0xd63333, 0x2a9d4a, 0x2f6fd0] };
@@ -299,11 +300,17 @@ export class Picker {
       for (let i = 0; i <= 64; i++) path.push(f.center.clone().addScaledVector(u, Math.cos((i * Math.PI) / 32) * f.radius).addScaledVector(v, Math.sin((i * Math.PI) / 32) * f.radius));
     }
     if (path) add(new Line2(new LineGeometry().setPositions(path.flatMap((p) => p.toArray())), new LineMaterial({ ...onTop, color, linewidth: 4 })), 25);
-    if (!['edge', 'cylinder'].includes(f.type)) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ ...onTop, color }));
-      dot.position.copy(f.at);
-      dot.userData.dot = color === COLORS.active && f.type === 'frame' ? 0.7 : 1;
-      add(dot, 26 + dot.userData.dot);
+    // A face the mouse is on is lit, and a dot would stay where the mouse came in.
+    if (!['edge', 'cylinder'].includes(f.type) && !(f.type === 'face' && f === this.hovered)) {
+      const resting = f.type === 'frame' && color === COLORS.active;
+      const radius = this.mode !== 'frame' || f.type !== 'frame' ? 3 : resting ? 5 : 6; // px
+      const sphere = new THREE.SphereGeometry(1, 16, 12);
+      for (const [px, look, order] of [[radius + EDGE, 0xffffff, 0], [radius, color, 0.1]]) {
+        const dot = new THREE.Mesh(sphere, new THREE.MeshBasicMaterial({ ...onTop, color: look }));
+        dot.position.copy(f.at);
+        dot.userData.dot = px;
+        add(dot, (resting ? 26 : 27) + order);
+      }
       if (this.mode === 'frame' && f === this.hovered) {
         const el = document.createElement('div');
         el.className = 'label3d label3d--link';
@@ -316,9 +323,10 @@ export class Picker {
 
   /** Dots stay the same size on the screen. */
   sizeDots() {
-    const { camera, controls } = this.viewer;
-    const size = camera.position.distanceTo(controls.target) * 0.006;
-    for (const m of this.marks.children) for (const o of m.children) if (o.userData.dot) o.scale.setScalar(size * o.userData.dot);
+    const at = new THREE.Vector3();
+    for (const m of this.marks.children) {
+      for (const o of m.children) if (o.userData.dot) o.scale.setScalar(o.userData.dot * this.viewer.metersPerPixel(at.copy(o.position).applyMatrix4(m.matrix)));
+    }
   }
 }
 

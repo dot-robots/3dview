@@ -68,6 +68,7 @@ class Dot3DView extends LinkedView {
         onDragJoint: (robot, name, value) => this.scene.dragJoint(robot, name, value),
         onFrame: () => this.scene?.stepJoints(0.15),
       });
+      this.viewer.pickLines = false; // on a slide the part under a line is what counts
     } catch (err) {
       this.viewer = { disposed: true, dispose() {} }; // no WebGL: say so once
       this.fail([err.message]);

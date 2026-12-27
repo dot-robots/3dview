@@ -170,6 +170,12 @@ export function createConnection() {
   const head = [flat(cone, edge, 8.2), flat(cone, { color: CONNECTION_MIDDLE }, 8.4)];
   return {
     group,
+    /** Where a ray hits the line itself: apart from raycast, so that looking for a mesh never finds a line. */
+    hit(raycaster) {
+      const hits = [];
+      if (group.visible && lines[0].visible) Line2.prototype.raycast.call(lines[0], raycaster, hits);
+      return hits[0] ?? null;
+    },
     update(to, size) {
       const length = to.length();
       for (const o of group.children) o.visible = length > 1e-6; // frames in the same place have no line

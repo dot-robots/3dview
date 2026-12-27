@@ -4,9 +4,32 @@
 import * as THREE from 'three';
 
 export const HEAT_COLORS = ['#2b3a8c', '#2a9fb0', '#a6d854', '#fdb515', '#d7301f']; // few to many
-const ACROSS = 96; // cells along the longest side of the robot
-const cache = new WeakMap(); // geometry -> { key, grid }: a robot is made again at every edit
-const HOT = 64; // triangles on a patch of one cell: when there are fewer everywhere, nothing gets the last color
+const SCALE = 96; // the colors are about patches of the longest side / 96, whatever the resolution
+const MOST_CELLS = 16e6; // of all grids together: 9 bytes each while they're made
+const cache = new WeakMap(); // geometry -> { key, grid, most }: a robot is made again at every edit
+const HOT = 64; // triangles on a patch: when there are fewer everywhere, nothing gets the last color
+
+let maxSide = 256; // what every graphics card can do
+export function setMaxTexture3D(size) {
+  maxSide = size;
+}
+
+/** Cells in each direction for a grid around a mesh. */
+function gridSize(geometry, scale, cell) {
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox;
+  return max.toArray().map((v, i) => Math.ceil(((v - min.getComponent(i)) * Math.abs(scale[i])) / cell) + 2);
+}
+
+/** The resolution to use: `cells` along `length`, or fewer if the grids get too big. sized: [{ geometry, scale }] */
+export function cellsFor(sized, length, cells) {
+  const fits = () => {
+    const sizes = sized.map(({ geometry, scale }) => gridSize(geometry, scale, length / cells));
+    return sizes.every((s) => Math.max(...s) <= maxSide) && sizes.reduce((sum, [x, y, z]) => sum + x * y * z, 0) <= MOST_CELLS;
+  };
+  while (cells > 1 && !fits()) cells = Math.floor(cells * 0.98);
+  return cells;
+}
 
 /**
  * Triangles per patch of cell × cell, for every place in a grid around a mesh.
@@ -15,11 +38,10 @@ const HOT = 64; // triangles on a patch of one cell: when there are fewer everyw
  */
 export function densityOf(geometry, scale, cell) {
   const { index, attributes: { position } } = geometry;
-  if (!geometry.boundingBox) geometry.computeBoundingBox();
-  const { min, max } = geometry.boundingBox;
+  const size = gridSize(geometry, scale, cell);
+  const { min } = geometry.boundingBox;
   const f = scale.map((s) => Math.abs(s) / cell);
   const origin = min.toArray().map((v, i) => v * f[i] - 0.5);
-  const size = max.toArray().map((v, i) => Math.ceil((v - min.getComponent(i)) * f[i]) + 2);
   const [nx, ny, nz] = size;
   const counts = new Float32Array(nx * ny * nz);
   const areas = new Float32Array(nx * ny * nz);
@@ -59,9 +81,10 @@ export function densityOf(geometry, scale, cell) {
   return { values: counts, size, origin, f, most };
 }
 
-function heatMaterial({ values, size, origin, f }, top, plain, keep) {
+/** patch: how many cells' worth of surface the numbers of the colors are about */
+function heatMaterial({ values, size, origin, f }, patch, top, plain, keep) {
   const bytes = new Uint8Array(values.length);
-  for (let i = 0; i < values.length; i++) if (values[i] > 1) bytes[i] = Math.min(255, Math.round((255 * Math.log(values[i])) / Math.log(top)));
+  for (let i = 0; i < values.length; i++) if (values[i] * patch > 1) bytes[i] = Math.min(255, Math.round((255 * Math.log(values[i] * patch)) / Math.log(top)));
   const texture = new THREE.Data3DTexture(bytes, ...size);
   Object.assign(texture, { format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
   const material = new THREE.MeshLambertMaterial({ side: plain.side, flatShading: !!plain.flatShading });
@@ -90,23 +113,32 @@ function heatMaterial({ values, size, origin, f }, top, plain, keep) {
 
 /**
  * Heat maps in place of the materials of these meshes, all on one scale. length: of the longest side of it all, in meters.
- * @returns {{ low, high, keep(), remove() }} low, high: triangles per cm², where the first color ends and the last one begins.
+ * wanted: cells along that side.
+ * @returns {{ cells, wanted, low, high, keep(), remove() }} cells: how many it became, see cellsFor. low, high: triangles per cm², where the first color ends and the last one begins.
  *   keep({ from, to, rest }): only these colors, 0 (the first) to 1 (the last), and how much is left of the others, 0 to 1
  */
-export function showDensity(meshes, length) {
-  const cell = (length || 1) / ACROSS;
-  const grids = meshes.map((o) => {
-    const scale = o.getWorldScale(new THREE.Vector3()).toArray();
+export function showDensity(meshes, length, wanted) {
+  length ||= 1;
+  const sized = meshes.map((o) => ({ geometry: o.geometry, scale: o.getWorldScale(new THREE.Vector3()).toArray() }));
+  const cells = cellsFor(sized, length, wanted);
+  const [cell, patch] = [length / cells, length / SCALE];
+  const grids = sized.map(({ geometry, scale }) => {
     const key = [...scale, cell].map((s) => s.toPrecision(5)).join(' ');
-    if (cache.get(o.geometry)?.key !== key) cache.set(o.geometry, { key, grid: densityOf(o.geometry, scale, cell) });
-    return cache.get(o.geometry).grid;
+    if (cache.get(geometry)?.key !== key) {
+      const grid = densityOf(geometry, scale, cell);
+      // Smaller cells find higher peaks: the top of the scale comes from patches, so it's the same at every resolution.
+      cache.set(geometry, { key, grid, most: cells === SCALE ? grid.most : densityOf(geometry, scale, patch).most });
+    }
+    return cache.get(geometry);
   });
   const top = grids.reduce((most, g) => Math.max(most, g.most), HOT);
   const plain = meshes.map((o) => o.material);
   const kept = new THREE.Vector3(0, 1, 0);
-  meshes.forEach((o, i) => (o.material = heatMaterial(grids[i], top, [plain[i]].flat()[0], kept)));
-  const perCm2 = 1 / (cell * cell * 1e4);
+  meshes.forEach((o, i) => (o.material = heatMaterial(grids[i].grid, (cells / SCALE) ** 2, top, [plain[i]].flat()[0], kept)));
+  const perCm2 = 1 / (patch * patch * 1e4);
   return {
+    cells,
+    wanted,
     low: perCm2,
     high: top * perCm2,
     keep: ({ from, to, rest }) => void kept.set(from, to, rest),

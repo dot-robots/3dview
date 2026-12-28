@@ -7,7 +7,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { parseURDF } from './urdf/parser.js';
 import { MeshLibrary } from './viewer/meshes.js';
 import { DOT_RED } from './viewer/markers.js';
-import { DEFAULT_DISPLAY, RobotView, isVisualMesh } from './viewer/robot.js';
+import { DEFAULT_DISPLAY, RobotView, isVisualMesh, meshBounds as surfaceBounds } from './viewer/robot.js';
 import { VIEWS, defaultPart, matches } from './config.js';
 
 const DEG = Math.PI / 180;
@@ -42,7 +42,7 @@ class ModelView {
   }
   visualBounds() {
     this.root.updateWorldMatrix(true, true);
-    this.box ??= new THREE.Box3().expandByObject(this.root);
+    this.box ??= surfaceBounds(this.root);
     return this.box.clone();
   }
   roughBounds() { return this.visualBounds(); }

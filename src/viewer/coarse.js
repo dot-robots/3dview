@@ -48,9 +48,10 @@ export function coarsen(geometry, cell) {
 export function drawCoarse(scene, finest, draw) {
   const swapped = [];
   scene.traverseVisible((o) => {
-    if (!o.isMesh || !o.geometry.index || o.geometry.index.count < FEW * 3) return;
+    const full = o.isMesh ? o.geometry : o.userData.full; // or what's drawn over a mesh, see setWires
+    if (!full?.index || full.index.count < FEW * 3) return;
     const cell = 2 ** Math.round(Math.log2(finest / (o.matrixWorld.getMaxScaleOnAxis() || 1)));
-    const coarse = coarsen(o.geometry, cell);
+    const coarse = coarsen(full, cell);
     if (coarse) {
       swapped.push([o, o.geometry]);
       o.geometry = coarse;

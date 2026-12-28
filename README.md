@@ -145,7 +145,8 @@ Coordinates are pixels, or an SVG's viewBox units, from the top left.
 - `src/viewer/measure.js` and `features.js`: distances between faces, edges, corners and round holes.
   `world.js`: the world's axes and planes, to pick those too; `face-view.js`, `orbit.js`: looking square at a face
 - `src/viewer/mesh-info.js`, `frames.js`: how heavy the mesh files are, and how quickly it all draws
-- `src/viewer/masses.js`: what parts weigh, and whether that fits their size; `section.js`: a cut through the robot
+- `src/viewer/masses.js`: what parts weigh, and whether that fits their size; `section.js`: cuts through the robot, filled with what `contour.js` finds
+- `src/viewer/outside.js`: where the visual shapes stick out of the collision shapes; `gone-wires.js`: what a simpler version lost; `detail-advice.js`: how much detail this computer can draw while moving; `wires.js`: wires on the faces, or only corners
 - `src/config.js`: reads and checks the YAML
 - `src/scene.js`: models, parts, shapes, labels
 - `src/index.js`: the `<dot-3dview>` element

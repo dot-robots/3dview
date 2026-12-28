@@ -51,7 +51,7 @@ export class MaterialPick {
     for (const robot of viewer.robots) {
       const meshes = [];
       robot.root.traverseVisible((o) => o.isMesh && isVisualMesh(o) && meshes.push(o));
-      const hit = raycaster.intersectObjects(meshes, false).find((h) => !(viewer.cut?.distanceToPoint(h.point) < 0));
+      const hit = raycaster.intersectObjects(meshes, false).find((h) => !viewer.isCutOff(h.point));
       if (hit && (!best || hit.distance < best.hit.distance)) best = { robot, hit };
     }
     if (!best) return null;

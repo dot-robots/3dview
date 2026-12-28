@@ -10,6 +10,8 @@ export { Measure } from './viewer/measure.js';
 export { Align } from './viewer/align.js';
 export { HEAT_COLORS, plainMaterials } from './viewer/density.js';
 export { BARELY, HiddenFaces } from './viewer/hidden.js';
+export { OutsideCheck } from './viewer/outside.js';
+export { goneWires } from './viewer/gone-wires.js';
 export { MaterialPick } from './viewer/material-pick.js';
 export { FaceView } from './viewer/face-view.js';
 export { boxInertia, formatMass, linkMasses, setMassFormat } from './viewer/masses.js';

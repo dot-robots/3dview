@@ -3,6 +3,7 @@ import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { MOVABLE_TYPES } from '../urdf/parser.js';
 import { distinctColors } from './colors.js';
 import { showDensity } from './density.js';
+import { setWires } from './wires.js';
 import { formatMass, linkInertias, linkMasses, massColors } from './masses.js';
 import {
   createConnection,
@@ -33,7 +34,7 @@ export const DEFAULT_DISPLAY = {
   density: false, // a heat map of how tightly packed the triangles are, in place of the materials (density.js)
   heatCells: 192, // its resolution: cells along the longest side. heat.cells is what it became
   heatKeep: { from: 0, to: 1, rest: 0 }, // which colors of it are drawn, and how much of the others
-  wire: 'off', // the edges of the triangles: 'plain', or 'colors' for those the surface would have
+  wire: 'off', // only the edges of the triangles: 'plain', or 'colors' for those the surface would have; 'surface': on the faces; 'points': only the corners
   opacity: 1,
   markerScale: 1,
 };
@@ -103,6 +104,18 @@ function createInertiaBox({ size, axes, problem }, origin) {
 function partOf(o) {
   while (o && !o.userData.pick) o = o.parent;
   return o?.userData.pick.name;
+}
+
+/** Bounds in the world, without the loose lines and points some files have, unless there's nothing else. */
+export function meshBounds(root) {
+  const box = new THREE.Box3();
+  const corner = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const { position } = o.geometry.attributes;
+    for (let i = 0; i < (position?.count ?? 0); i++) box.expandByPoint(o.getVertexPosition(i, corner).applyMatrix4(o.matrixWorld));
+  });
+  return box.isEmpty() ? box.setFromObject(root, true) : box;
 }
 
 /** Part of the model itself: not a joint marker, frame or collision shape. */
@@ -363,7 +376,7 @@ export class RobotView {
     this.root.updateWorldMatrix(true, true);
     const box = new THREE.Box3();
     for (const l of this.links.values()) {
-      if (l.visual.children.length) box.expandByObject(l.visual, true);
+      if (l.visual.children.length) box.union(meshBounds(l.visual));
       else box.expandByPoint(l.obj.getWorldPosition(new THREE.Vector3()));
     }
     return box;
@@ -559,7 +572,7 @@ export class RobotView {
       const l = this.links.get(name);
       l.mass = new THREE.Group();
       if (m.mass) l.mass.position.set(...l.data.inertial.origin.xyz);
-      else l.mass.position.copy(l.obj.worldToLocal(new THREE.Box3().setFromObject(l.data.visuals.length ? l.visual : l.collision).getCenter(new THREE.Vector3())));
+      else l.mass.position.copy(l.obj.worldToLocal(meshBounds(l.data.visuals.length ? l.visual : l.collision).getCenter(new THREE.Vector3())));
       if (m.mass) l.mass.add(createComMarker(this.baseSize * this.display.markerScale * 0.7));
       const label = makeLabel(`${formatMass(m.mass)}${m.problem && m.mass ? '?' : ''}`, `mass${m.problem ? ` label3d--mass-${m.problem}` : ''}`);
       label.visible = true;
@@ -647,9 +660,7 @@ export class RobotView {
       if (!o.isMesh) return;
       const colors = this.display.masses ? this.massColors : this.display.partColors ? this.partColors : null;
       const want = this.display.wire === 'plain' ? WIRE_COLOR : colors?.get(partOf(o)) ?? null;
-      const wire = this.display.wire !== 'off';
       for (const m of [o.material].flat()) {
-        if (m.wireframe !== wire) Object.assign(m, { wireframe: wire, needsUpdate: true });
         if ((m.userData.partColor ?? null) === want || !m.color) continue;
         const base = (m.userData.baseLook ??= { color: m.color.clone(), map: m.map, vertexColors: m.vertexColors });
         m.userData.partColor = want;
@@ -660,6 +671,7 @@ export class RobotView {
         m.vertexColors = !want && base.vertexColors;
         m.needsUpdate = true;
       }
+      setWires(o, this.display.wire, !!this.heat);
     });
   }
 

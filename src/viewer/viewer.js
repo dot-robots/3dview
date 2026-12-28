@@ -8,6 +8,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { setMaxTexture3D } from './density.js';
 import { createFrameTriad } from './markers.js';
+import { DetailAdvice } from './detail-advice.js';
 import { Outline } from './outline.js';
 import { NAVIGATION, dragAction } from './navigation.js';
 import { FrameLog } from './frames.js';
@@ -41,7 +42,7 @@ export class Viewer {
     this.robots = []; // visible RobotViews
     this.manualMode = true;
     this.tool = null; // see setTool
-    this.cut = null; // the plane of a SectionView
+    this.cuts = []; // the planes of a SectionView
     this.handle = null; // see setHandle
     this.overHandle = this.holding = false;
     this.viewAxes = null; // see setViewAxes
@@ -65,6 +66,8 @@ export class Viewer {
     this.look = null; // what was drawn last (lookOf)
     this.slowFrames = 0; // in a row; from 3 on it's too slow for all the detail
     this.coarse = false; // the last frame was a simpler one
+    this.adviseDetail = (detail) => {}; // called when another movingDetail seems best for this computer: one of DETAILS
+    this.advice = new DetailAdvice((detail) => this.adviseDetail(detail));
     this.movingDetail = 600; // how many details fit across what's shown in a simpler one. Infinity: never simpler
     this.previewUntil = 0; // see previewMoving
     this.previewDue = false;
@@ -161,6 +164,7 @@ export class Viewer {
     // Interaction -------------------------------------------------------------------------
     this.raycaster = new THREE.Raycaster();
     this.raycaster.params.Line2 = { threshold: 8 }; // px wider than drawn, both sides together
+    this.hoverShowsJoint = false; // true: pointing at a part shows its joint's limits also while display.joints is off
     this.pickLines = true; // the lines between frames can be pointed at, clicked and dragged, as their parent link
     this.pointer = null; // last pointer {x, y} in client px
     this.hovered = null;
@@ -593,6 +597,7 @@ export class Viewer {
     const look = lookOf(this.scene, camera, this.key);
     const same = look.all === this.look?.all && look.shadows === this.look.shadows;
     if (!same) {
+      if (this.movedLast && this.lastDrawn) this.advice.add(now - this.movedAt, ...this.lastDrawn);
       if (this.slowFrames < 3) this.slowFrames = this.movedLast && now - this.movedAt > SLOW ? this.slowFrames + 1 : 0;
       this.movedAt = now;
     }
@@ -618,6 +623,7 @@ export class Viewer {
     else draw();
     this.labels.render(this.scene, camera);
     const { calls, triangles } = drawn;
+    this.lastDrawn = [this.coarse ? this.movingDetail : Infinity, triangles];
     this.frameLog?.add({ at: now, ms: performance.now() - now, calls, triangles, coarse: this.coarse });
   }
 
@@ -673,9 +679,13 @@ export class Viewer {
     return best ?? pick;
   }
 
+  isCutOff(point) {
+    return this.cuts.some((plane) => plane.distanceToPoint(point) < 0);
+  }
+
   pickRobot(robot) {
     const shown = [];
-    robot.root.traverseVisible((o) => shown.push(o));
+    robot.root.traverseVisible((o) => o.isMesh && shown.push(o)); // loose lines and points in a file would be hit from a meter away
     const hits = this.raycaster.intersectObjects(shown, false);
     let visual = null;
     let collision = null;
@@ -683,7 +693,7 @@ export class Viewer {
     for (const h of hits) {
       const pick = pickOf(h.object);
       if (!pick) continue;
-      if (this.cut && pick.kind === 'link' && this.cut.distanceToPoint(h.point) < 0) continue;
+      if (pick.kind === 'link' && this.isCutOff(h.point)) continue;
       const res = { ...pick, robot, point: h.point.clone(), object: h.object, faceIndex: h.faceIndex, distance: h.distance };
       if (pick.kind !== 'link') marker = marker || res;
       else if (pick.collision) collision = collision || res;
@@ -717,6 +727,7 @@ export class Viewer {
   activeJointFor(pick) {
     if (!pick?.robot) return null;
     if (pick.kind === 'joint') return pick.robot.joints.get(pick.name)?.limit ? pick.name : null;
+    if (!this.hoverShowsJoint && !pick.robot.display?.joints) return null;
     return this.draggableJoint(pick, true);
   }
 
@@ -1011,7 +1022,7 @@ function localBounds(obj) {
   const tmp = new THREE.Box3();
   const m = new THREE.Matrix4();
   obj.traverse((o) => {
-    if (!o.isMesh || !o.geometry || (o.material && o.material.visible === false)) return;
+    if (!o.isMesh || !o.geometry) return;
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
     tmp.copy(o.geometry.boundingBox).applyMatrix4(m.multiplyMatrices(inv, o.matrixWorld));
     box.union(tmp);

@@ -497,6 +497,207 @@ async function inPage() {
     if (viewer.renderer.getContext().getError()) wrong.push('a WebGL error');
     viewer.dispose();
   }
+
+  // Loose lines in a mesh file, joints that stay hidden, and faces with their wires or as points
+  {
+    const { DEFAULT_DISPLAY, MeshLibrary, RobotView, Viewer, SectionView } = await import('/dist-engine/engine.js');
+    document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+    const viewer = new Viewer(document.body.firstChild);
+    viewer.renderer.setAnimationLoop(null);
+    const dae = `<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1"><asset><unit meter="1"/><up_axis>Z_UP</up_axis></asset>
+      <library_geometries><geometry id="g"><mesh><source id="p"><float_array id="a" count="18">0.4 -.4 -.4 0.4 .4 -.4 0.4 .4 .4 0.4 -.4 .4 0 0 0 0 0 5</float_array>
+      <technique_common><accessor source="#a" count="6" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+      <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+      <triangles count="2"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2 0 2 3</p></triangles>
+      <lines count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>4 5</p></lines></mesh></geometry></library_geometries>
+      <library_visual_scenes><visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene></library_visual_scenes><scene><instance_visual_scene url="#s"/></scene></COLLADA>`;
+    const lib = new MeshLibrary();
+    lib.addFiles([{ path: 'loose.dae', file: new File([dae], 'loose.dae') }]);
+    const { model } = parseURDF(`<robot name="r"><link name="a"/><link name="b"><visual><geometry><mesh filename="loose.dae"/></geometry></visual></link>
+      <joint name="j" type="revolute"><parent link="a"/><child link="b"/><axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/></joint></robot>`);
+    const view = new RobotView(model, lib, { display: { ...DEFAULT_DISPLAY, joints: false, limits: false } });
+    viewer.scene.add(view.root);
+    viewer.setRobots([view]);
+    const parts = (what) => {
+      const found = [];
+      view.links.get('b').visual.traverse((o) => o[what] && found.push(o));
+      return found;
+    };
+    await until('the file with loose lines', () => parts('isMesh').length && parts('isLineSegments').length);
+    viewer.controls.target.set(0, 0, 0);
+    viewer.camera.position.set(4, 0.01, 0.01);
+    const page = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }).getContext('2d', { willReadFrequently: true });
+    const picture = () => {
+      viewer.render(true);
+      page.clearRect(0, 0, 600, 400);
+      page.drawImage(viewer.renderer.domElement, 0, 0, 600, 400);
+      return page.getImageData(0, 0, 600, 400).data;
+    };
+    picture();
+    const rect = viewer.renderer.domElement.getBoundingClientRect();
+    const pickAt = (y, z) => {
+      const s = viewer.toScreen(viewer.camera.position.clone().set(0.4, y, z));
+      return viewer.pick(rect.left + s.x, rect.top + s.y);
+    };
+    if (pickAt(0, 0.7)) wrong.push('a loose line is picked from beside it');
+    if (view.visualBounds().max.z > 0.5) wrong.push('a loose line counts for the size');
+
+    const hover = () => { viewer.setHovered(null); viewer.setHovered(pickAt(0.1, 0.1)); return view.joints.get('j').limit.group.visible; };
+    if (hover()) wrong.push('pointing at a part shows its joint, which is hidden');
+    if (viewer.draggableJoint(viewer.hovered) !== 'j') wrong.push('a part cannot be dragged while joints are hidden');
+    view.setDisplay({ joints: true });
+    if (!hover()) wrong.push('pointing at a part does not show its joint');
+    view.setDisplay({ joints: false });
+    viewer.setHovered(null);
+
+    // Pixels of the part: its own white ones, dark ones, and hot or cold ones (blue)
+    const count = (display) => {
+      view.setDisplay({ wire: 'off', density: false, ...display });
+      const px = picture();
+      const n = { own: 0, dark: 0, blue: 0 };
+      for (let y = 100; y < 300; y++) for (let x = 200; x < 400; x++) {
+        const [r, g, b, a] = px.subarray((y * 600 + x) * 4);
+        if (a < 200) continue;
+        if (r > 90 && Math.abs(r - b) <= 20 && Math.abs(r - g) <= 20) n.own++;
+        else if (r + g + b < 170) n.dark++;
+        else if (b > r + 20) n.blue++;
+      }
+      return n;
+    };
+    viewer.setGrid(false);
+    const solid = count({});
+    const surface = count({ wire: 'surface' });
+    const points = count({ wire: 'points' });
+    const heat = count({ wire: 'points', density: true });
+    const both = count({ wire: 'surface', density: true });
+    const said = JSON.stringify({ solid, surface, points, heat, both });
+    if (solid.own < 2000 || surface.own < solid.own * 0.8 || surface.dark < solid.dark + 100) wrong.push(`surface: ${said}`);
+    if (points.own + points.dark < 12 || points.own + points.dark > 120) wrong.push(`points: ${said}`);
+    if (heat.blue < 4 || both.dark < solid.dark + 100 || both.blue < 5000) wrong.push(`with the heat map: ${said}`);
+    for (const wire of ['points', 'surface']) {
+      view.setDisplay({ wire, density: false });
+      picture();
+      if (pickAt(0.1, 0.1)?.name !== 'b') wrong.push(`${wire}: not picked`);
+      const section = new SectionView(viewer);
+      section.set({ axis: 'z', at: 0, flip: false });
+      section.update();
+      picture();
+      if (pickAt(0.1, 0.2)) wrong.push(`${wire}: picked where it was cut off`);
+      section.set(null);
+    }
+    view.setDisplay({ wire: 'off' });
+    const again = count({});
+    if (JSON.stringify(again) !== JSON.stringify(solid)) wrong.push(`not as before: ${JSON.stringify(again)}`);
+    if (viewer.renderer.getContext().getError()) wrong.push('a WebGL error with wires');
+    viewer.dispose();
+  }
+
+  // Several section cuts, and what fills them
+  {
+    const { DEFAULT_DISPLAY, MeshLibrary, RobotView, SectionView, Viewer } = await import('/dist-engine/engine.js');
+    document.body.innerHTML = '<div style="position:relative;width:600px;height:400px"></div>';
+    const viewer = new Viewer(document.body.firstChild);
+    viewer.renderer.setAnimationLoop(null);
+    viewer.setGrid(false);
+    const { model } = parseURDF('<robot name="r"><link name="a"><visual><geometry><box size="1 1 1"/></geometry></visual></link></robot>');
+    const view = new RobotView(model, new MeshLibrary(), { display: { ...DEFAULT_DISPLAY } });
+    viewer.scene.add(view.root);
+    viewer.setRobots([view]);
+    const [box] = view.links.get('a').visual.children[0].children;
+    box.material.color.set('#ff0000');
+    viewer.controls.target.set(0, 0, 0);
+    viewer.camera.position.set(3, 2.2, 1.8);
+    const page = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }).getContext('2d', { willReadFrequently: true });
+    const moves = [];
+    const section = new SectionView(viewer, { onChange: (c) => moves.push(c) });
+    viewer.render(true);
+    const rect = viewer.renderer.domElement.getBoundingClientRect();
+    const at = (...p) => { const s = viewer.toScreen(viewer.camera.position.clone().set(...p)); return [rect.left + s.x, rect.top + s.y]; };
+    const color = (...p) => {
+      section.update();
+      for (const { sheet } of section.cuts) sheet.visible = false;
+      viewer.render(true);
+      for (const { sheet } of section.cuts) sheet.visible = true;
+      page.clearRect(0, 0, 600, 400);
+      page.drawImage(viewer.renderer.domElement, 0, 0, 600, 400);
+      const s = viewer.toScreen(viewer.camera.position.clone().set(...p));
+      return [...page.getImageData(Math.round(s.x), Math.round(s.y), 1, 1).data].map((v) => Math.round(v / 8)).join();
+    };
+    const cuts = [{ id: 'x', axis: 'x', at: 0.1, flip: false, on: true }, { id: 'y', axis: 'y', at: 0.2, flip: false, on: true }, { id: 'z', axis: 'z', at: 0.3, flip: false, on: false }];
+    section.setAll(cuts);
+    section.active = 'x';
+    const [onX, onY, top] = [color(0.1, 0, 0), color(-0.2, 0.2, 0), color(-0.2, 0, 0.5)];
+    if (onX !== onY || !onX.endsWith(',32') || onX === top) wrong.push(`the filled cuts are ${onX} and ${onY}, the top ${top}`);
+    if (color(0.1, 0.4, -0.45) === onX || color(0.4, 0.2, -0.45) === onX) wrong.push('a filled cut is not cut by the other one');
+    const pick = (...p) => viewer.pick(...at(...p));
+    if (section.isFace(viewer.raycaster.ray, pick(0.1, 0, 0))) wrong.push('the filled x cut counts as a face');
+    pick(-0.2, 0, 0.5);
+    if (!section.isFace(viewer.raycaster.ray, pick(-0.2, 0, 0.5))) wrong.push('the top does not count as a face');
+    if (pick(0.5, 0.45, 0.45)) wrong.push('picked in the corner that is cut off');
+
+    // Dragging a sheet moves that one, a click on a face the active one
+    section.over(...at(-0.9, 0.2, 0.2), null) || section.over(...at(-0.55, 0.2, 0.55), null);
+    if (section.grabbed?.cut.id !== 'y') wrong.push(`grabbed ${section.grabbed?.cut.id}`);
+    else {
+      section.start(...at(-0.55, 0.2, 0.55));
+      section.move(...at(-0.55, 0.1, 0.55));
+      section.end();
+      const last = moves.at(-1);
+      if (section.active !== 'y' || last?.id !== 'y' || last.axis !== 'y' || last.flip !== false || Math.abs(last.at - 0.1) > 0.02) wrong.push(`dragged to ${JSON.stringify(last)}`);
+    }
+    section.active = 'x';
+    const spot = at(-0.2, 0, 0.5);
+    section.click(...spot, viewer.pick(...spot));
+    if (moves.at(-1).id !== 'x' || moves.at(-1).axis !== 'z' || Math.abs(moves.at(-1).at - 0.5) > 1e-6) wrong.push(`clicked: ${JSON.stringify(moves.at(-1))}`);
+
+    section.active = null;
+    if (section.over(...at(-0.55, 0.2, 0.55), null) || section.click(...spot, viewer.pick(...spot)) || section.cuts.some(({ sheet }) => sheet.visible) || viewer.cuts.length !== 2) wrong.push('no active cut');
+    section.active = 'x';
+
+    // An open box, solid or not, and a color for each part
+    section.setAll([cuts[0]]);
+    const whole = box.geometry;
+    box.geometry = whole.clone().setIndex([...whole.index.array].slice(6)); // without +x
+    const seen = {};
+    for (const solid of [null, true, false]) {
+      section.solid = solid;
+      seen[solid] = color(0.1, 0, 0);
+    }
+    if (seen.true !== onX || seen.null === onX || seen.false === onX) wrong.push(`an open box: ${JSON.stringify(seen)}`);
+    // Open to +x and -z, the bottom shows through the front if its inside isn't drawn
+    const through = (solid, open) => {
+      box.geometry = open ? whole.clone().setIndex([...whole.index.array].slice(6)) : whole;
+      section.solid = solid;
+      return color(-0.3, 0.1, -0.5);
+    };
+    if (!through(false, false).endsWith(',32') || through(false, false) === onX || box.material.side !== 2) wrong.push('looking into a cut box shows what is behind it');
+    through(true, true);
+    if (box.material.side !== 2) wrong.push('an open box has holes');
+    through(false, false);
+    view.setDisplay({ density: true });
+    color(0.1, 0, 0);
+    const heat = box.material;
+    section.solid = true;
+    if (heat.side !== 0) wrong.push('the heat map keeps both sides');
+    view.setDisplay({ density: false });
+    section.solid = false;
+    section.update();
+    if (box.material.side !== 2) wrong.push('new materials do not get both sides');
+    section.setAll([]);
+    if (box.material.side !== 0) wrong.push('the side is not put back');
+    section.setAll([cuts[0]]);
+    box.geometry = whole;
+    if (color(0.1, 0, 0) === onX) wrong.push('solid = false fills a closed box');
+    section.solid = true;
+    section.partColors = true;
+    const own = color(0.1, 0, 0);
+    if (own === onX || color(-0.2, 0, 0.5) !== top) wrong.push('the colors of the parts on the cut');
+    const gl = viewer.renderer.info.memory.geometries;
+    section.setAll([]);
+    if (viewer.handle || viewer.cuts.length || box.material.clippingPlanes || color(0.5, 0, 0) === onX || section.group.children.length || viewer.renderer.info.memory.geometries >= gl) wrong.push('something of the cuts is left');
+    if (viewer.renderer.getContext().getError()) wrong.push('a WebGL error with cuts');
+    viewer.dispose();
+  }
   await fetch('/report', { method: 'POST', body: JSON.stringify(wrong) });
 }
 

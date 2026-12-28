@@ -115,10 +115,11 @@ export class Outline {
       if (!o.isMesh) return;
       if (!o.material.colorWrite) this.add(o, o.material, o.renderOrder);
       else {
-        if (!this.looks.has('cap')) this.looks.set('cap', o.material.clone());
-        const cap = this.looks.get('cap');
+        const key = `cap ${o.material.id}`;
+        if (!this.looks.has(key)) this.looks.set(key, o.material.clone());
+        const cap = this.looks.get(key);
         cap.color.set(0x000000);
-        this.add(o, Object.assign(cap, { toneMapped: false }), o.renderOrder, o.onAfterRender);
+        this.add(o, Object.assign(cap, { toneMapped: false, clippingPlanes: o.material.clippingPlanes }), o.renderOrder, o.onAfterRender);
       }
     });
     return true;

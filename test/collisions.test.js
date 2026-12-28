@@ -70,3 +70,30 @@ test('where along its range a joint makes parts collide', () => {
   run(60_000);
   assert.deepEqual(c.ranges.get('turn'), []);
 });
+
+test('a pair to ignore is left out in every pose, others are still found', () => {
+  const c = setup([70], 70, { rangeOf: () => [-Math.PI / 2, Math.PI / 2] });
+  const { robot } = c.viewer;
+  // A wall fixed to the base, in the same place as the post.
+  const wall = robot.links.get('base').visual.clone();
+  robot.root.add(wall);
+  robot.links.set('wall', { visual: wall });
+  robot.model.joints.set('hold', { type: 'fixed', parent: 'base', child: 'wall' });
+  robot.model.childJoints.get('base').push('hold');
+  robot.model.parentJoint.set('wall', 'hold');
+  let t = 0;
+  const found = (options) => {
+    c.set({ enabled: true, joined: true, ...options });
+    for (const end = t + 20_000; t < end; t += 100) c.update(t);
+    return [c.pairs, c.ranges.get('turn')].map((list) => list.map(({ a, b }) => [a, b].sort().join()).sort());
+  };
+  const all = [['arm,base', 'arm,wall', 'base,wall'], ['arm,base', 'arm,wall']];
+  assert.deepEqual(found(), all);
+  // The names in one order only, whichever order they're asked in.
+  for (const [x, y] of [['arm', 'base'], ['base', 'arm']]) {
+    assert.deepEqual(found({ ignores: (a, b) => a === x && b === y }), [['arm,wall', 'base,wall'], ['arm,wall']]);
+  }
+  robot.setValue('turn', THREE.MathUtils.degToRad(68));
+  assert.deepEqual(found(), [['arm,wall', 'base,wall'], ['arm,wall']]);
+  assert.deepEqual(found({ ignores: () => false }), all);
+});

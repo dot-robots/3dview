@@ -105,7 +105,7 @@ export class CollisionCheck {
     this.ranges = new Map();
     this.onChange = onChange;
     this.onSettled = onSettled;
-    this.options = { enabled: false, shapes: 'visual', joined: false };
+    this.options = { enabled: false, shapes: 'visual', joined: false, ignores: () => false };
     this.pairs = [];
     this.group = new THREE.Group();
     this.group.name = 'collisions';
@@ -116,7 +116,10 @@ export class CollisionCheck {
     this.lineMaterial = new LineMaterial({ color: RED, linewidth: 2.5, depthTest: false, transparent: true });
   }
 
-  /** enabled; shapes: 'visual' or 'collision'; joined: also parts fixed to each other or with one joint between them. */
+  /**
+   * enabled; shapes: 'visual' or 'collision'; joined: also parts fixed to each other or with one joint between them;
+   * ignores(a, b): whether to leave out these two links in every pose, asked with the names in either order
+   */
   set(options) {
     Object.assign(this.options, options);
     this.refresh();
@@ -206,6 +209,11 @@ export class CollisionCheck {
     return x === y || this.next(x) === y || this.next(y) === x;
   }
 
+  leavesOut(a, b) {
+    const { joined, ignores } = this.options;
+    return (!joined && this.areJoined(a, b)) || ignores(a, b) || ignores(b, a);
+  }
+
   place() {
     this.view.root.updateWorldMatrix(true, true);
     for (const shapes of this.shapes.values()) for (const s of shapes) s.place();
@@ -218,7 +226,7 @@ export class CollisionCheck {
     for (let i = 0; i < links.length; i++) {
       for (let k = i + 1; k < links.length; k++) {
         const [[a, as], [b, bs]] = [links[i], links[k]];
-        if (!this.options.joined && this.areJoined(a, b)) continue;
+        if (this.leavesOut(a, b)) continue;
         const contacts = as.flatMap((x) => bs.filter((y) => x.overlaps(y)).map((y) => [x, y]));
         if (contacts.length) pairs.push({ a, b, contacts });
       }
@@ -393,7 +401,7 @@ export class CollisionCheck {
     }));
     const links = [...this.shapes];
     return links.flatMap(([a, as], i) => links.slice(i + 1)
-      .filter(([b]) => moving.get(a) !== moving.get(b) && (this.options.joined || !this.areJoined(a, b)))
+      .filter(([b]) => moving.get(a) !== moving.get(b) && !this.leavesOut(a, b))
       .map(([b, bs]) => ({ a, b, as, bs })));
   }
 
